@@ -1,6 +1,8 @@
-# nova2s-ros2
+# nova2s-ros2-driver
 
 Dobot Nova 2s の ROS 2（Jazzy・Humble）ドライバ。
+
+2026-12-20 に `nova2s-ros2` から名前を変えた（ドライバのリポジトリの名前の最後に `-driver` を付ける、ユーザー依頼。GitHub は前の名前を転送する）。
 
 - [`nova2s_driver`](nova2s_driver/README.md)：ros2_control のハードウェアインタフェース（`nova2s_driver/Nova2sSystem`）。
   29999 に `ServoJ` を周期ごとに送り、30004 の 8 ms のパケットから状態を読む。

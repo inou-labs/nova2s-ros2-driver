@@ -1,4 +1,4 @@
-# nova2s-ros2 開発ルール
+# nova2s-ros2-driver 開発ルール
 
 > この文書が引用する `docs/development/*.md` は、このリポジトリには無い。ワークスペース共有の
 > ルールディレクトリで、一つ上の `../docs/development/` にある。
