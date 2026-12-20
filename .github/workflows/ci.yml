@@ -37,7 +37,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          path: src/nova2s-ros2
+          path: src/nova2s-ros2-driver
       - name: rosdep
         shell: bash
         run: |
