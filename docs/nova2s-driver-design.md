@@ -122,7 +122,9 @@ JTC はゴールがキャンセルされると、その時の**測った**位置
   - ENABLE（5）
   - `ErrorStatus` 0、`CollisionState` 0、`RunningStatus` 0
   - 最初の指令を今の `QActual` にする（JTC が始まった瞬間に跳ばないように）。
-- **送らないもの**：`EnableRobot()`・`DisableRobot()`・`ClearError()`・`RequestControl()` は、どの経路からも送らない。
+- **送らないもの**：腕の経路からは、`EnableRobot()`・`DisableRobot()`・`ClearError()`・`RequestControl()`（と 2026-12-22 に足した
+  `StartDrag()`・`StopDrag()`）を送らない。送るのはダッシュボードの専用のサービスだけ（`RequestControl()` は 2026-12-22 の
+  ユーザー決定「RequestControl() は送っていいよ」で、ダッシュボードから送るようにした）。
   - 通電・アラーム解除・制御モードの切り替えは、部屋にいる人の行為である（inou-robot-studio の規則と同じ）。
   - 公式ドライバと違い、キャンセルで `ClearError()` を送ることもしない。
   - テストは全経路でこの4つ（と `PowerOn`）が送られていないことを確かめる。

@@ -1,6 +1,7 @@
 // ROS services and a safety-state topic over Nova2sDashboard's GPIO (nova2s_driver).
 //
 //   ~/enable  ~/disable  ~/clear_error       nova2s_msgs/srv/Power
+//   ~/request_control  ~/start_drag  ~/stop_drag   nova2s_msgs/srv/Power (2026-12-22)
 //   ~/set_output                             nova2s_msgs/srv/SetOutput
 //   ~/read_input  ~/read_output              nova2s_msgs/srv/ReadSignal
 //   ~/safety_state                           nova2s_msgs/msg/SafetyState
@@ -45,6 +46,9 @@ enum class Kind : int
   kSetOutput = 4,
   kReadOutput = 5,
   kReadInput = 6,
+  kRequestControl = 7,
+  kStartDrag = 8,
+  kStopDrag = 9,
 };
 
 std::string meaning_of(std::uint8_t code);
@@ -94,7 +98,8 @@ private:
   std::uint64_t activation_ = 0;    // mutex_; counts activations
   std::atomic<bool> active_{false};
 
-  rclcpp::Service<nova2s_msgs::srv::Power>::SharedPtr enable_, disable_, clear_error_;
+  rclcpp::Service<nova2s_msgs::srv::Power>::SharedPtr enable_, disable_, clear_error_,
+    request_control_, start_drag_, stop_drag_;
   rclcpp::Service<nova2s_msgs::srv::SetOutput>::SharedPtr set_output_;
   rclcpp::Service<nova2s_msgs::srv::ReadSignal>::SharedPtr read_input_, read_output_;
   rclcpp::CallbackGroup::SharedPtr services_group_;

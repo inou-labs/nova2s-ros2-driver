@@ -35,6 +35,11 @@ public:
     std::atomic<int> stop_error_id{0};          // refuse Stop() with this ErrorID (the queue runs on)
     std::atomic<bool> feedback_paused{false};   // stop sending packets (connection stays open)
     std::atomic<bool> not_tcp_mode{false};      // answer every sentence "Control Mode Is Not Tcp"
+                                                // but RequestControl(), which ends it
+    std::atomic<int> request_control_error_id{0};    // refuse RequestControl() with this
+    std::atomic<bool> request_control_does_nothing{false};  // answer it, stay out of TCP mode
+    std::atomic<int> drag_error_id{0};          // refuse StartDrag()/StopDrag() with this
+    std::atomic<bool> drag_does_nothing{false}; // answer them, change nothing
     std::atomic<int> robot_type{162};
     std::atomic<int> feedback_lag_ms{0};        // report the joints as they were this long ago
     std::atomic<int> safety_state{0xff};        // offset 1420, active-low bits
@@ -118,6 +123,7 @@ private:
   bool enabled_ = true;
   std::chrono::steady_clock::time_point enabled_changes_at_{};
   bool enabled_next_ = true;
+  bool dragging_ = false;  // BACKDRIVE while enabled
   std::chrono::steady_clock::time_point silent_from_ = std::chrono::steady_clock::time_point::max();
   std::array<bool, 17> outputs_{};  // 1-based
   std::array<bool, 17> inputs_{};

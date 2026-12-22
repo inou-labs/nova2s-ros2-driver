@@ -107,11 +107,18 @@ def main():
         node.expect("disable", node.power("disable"), DashboardResult.DONE)
         node.expect("disable again (not from ENABLE)", node.power("disable"), DashboardResult.WRONG_STATE)
         node.expect("clear with no alarm", node.power("clear_error"), DashboardResult.WRONG_STATE)
+        # Already in TCP/IP mode (the fake is): nothing to send, and said done (2026-12-22).
+        node.expect("request_control while in TCP/IP mode", node.power("request_control"), DashboardResult.DONE)
+        node.expect("start_drag while disabled", node.power("start_drag"), DashboardResult.WRONG_STATE)
         activated = node.arm(True)
         print(f"{'ok  ' if not activated else 'FAIL'} activating a disabled arm is refused: {not activated}")
         if activated:
             node.failures.append("a disabled arm was activated")
         node.expect("enable", node.power("enable"), DashboardResult.DONE)
+        node.expect("request_control while enabled", node.power("request_control"), DashboardResult.WRONG_STATE)
+        node.expect("start_drag", node.power("start_drag"), DashboardResult.DONE)
+        node.expect("stop_drag", node.power("stop_drag"), DashboardResult.DONE)
+        node.expect("stop_drag again (not in drag)", node.power("stop_drag"), DashboardResult.WRONG_STATE)
 
         req = SetOutput.Request(terminal=2, level=True)
         node.expect("set_output 2 on", node.call(SetOutput, CONTROLLER + "/set_output", req).result,

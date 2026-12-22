@@ -33,14 +33,20 @@ DobotStudio Pro、Inou Robot Studio の `nova2s` アダプタ、Dobot の ROS �
 
 - 腕（`Nova2sSystem`）は、`EnableRobot()`・`DisableRobot()`・`ClearError()`・`RequestControl()` をどの経路からも送らない。
   動かせない状態（無効・アラーム・動作中）なら activate を断るだけ。
-- ダッシュボードは、要求されたときだけ `EnableRobot()`・`DisableRobot()`・`ClearError()` を送る。
+- ダッシュボードは、要求されたときだけ `EnableRobot()`・`DisableRobot()`・`ClearError()`・`RequestControl()`・
+  `StartDrag()`・`StopDrag()` を送る（後の3つは 2026-12-22 のユーザー決定で足した）。
   - 腕が servo している（active）間は、読み（`DI`・`GetDO`・`GetErrorID`）のほかは何も送らない。
     読みも、腕が静止していて、腕の ServoJ がキューに残っておらず、最後の ServoJ から2周期以上たっている
     ときだけ送る（静止中の読みの規則、設計 §4 (g2)）。そうでなければ `ARM_SERVOING` で断る。
   - 腕が動いている間は何も送らない。
   - 有効化は DISABLED から、無効化は ENABLE からだけ送る。
   - アラーム解除はアラーム中だけ送る。解除は有効化しない。
-- `RequestControl()` はどこからも送らない。TCP/IP 制御モードにするのは人で、ペンダントで行う。
+  - `RequestControl()`（TCP/IP 制御モードにする）は POWER_OFF（3）か DISABLED（4）からだけ送る。TCP/IP モードでない
+    制御盤はほかの文に「Control Mode Is Not Tcp」と答えるので、新しい接続の上で送る。済んだと言うのは、その後に開いた
+    新しい接続の `RobotMode()` が答えたときだけ（返事の ErrorID 0 では言わない）。もう TCP/IP モードなら何も送らない。
+    ペンダント（TP）へ戻す文は V4 に見当たらない。戻すのはペンダントか DobotStudio Pro で人が行う。
+  - `StartDrag()` は ENABLE（5）・静止から、`StopDrag()` は BACKDRIVE（6）からだけ送る（人が腕を持っていてよいので
+    静止は求めない）。済んだと言うのは、返事より新しい 30004 のパケットが 6・5 を言ったとき。
 - どの文も再送しない。応答が無ければ「送ったかどうか分からない」と答え、その接続は捨てる。
   次の要求（または腕の activate）が新しい接続を開く（UR ドライバと同じ）。腕の ERROR で閉じた接続も同じ。
   効いたかどうかは 30004 の状態で見る。

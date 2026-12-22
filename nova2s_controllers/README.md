@@ -33,6 +33,9 @@
 | `~/enable` | `Power` | `EnableRobot()`。DISABLED（4）からだけ。アラームなし・静止のとき |
 | `~/disable` | `Power` | `DisableRobot()`。ENABLE（5）からだけ。アラームなし・静止のとき |
 | `~/clear_error` | `Power` | `ClearError()`。アラーム中・静止のときだけ。有効化はしない |
+| `~/request_control` | `Power` | `RequestControl()`。POWER_OFF（3）か DISABLED（4）からだけ。新しい接続の `RobotMode()` が答えたら済み |
+| `~/start_drag` | `Power` | `StartDrag()`。ENABLE（5）・静止から。BACKDRIVE（6）を読んだら済み |
+| `~/stop_drag` | `Power` | `StopDrag()`。BACKDRIVE（6）から。ENABLE（5）を読んだら済み |
 | `~/set_output` | `SetOutput` | デジタル出力を設定し、読み戻す。腕が静止のとき |
 | `~/read_output` | `ReadSignal` | デジタル出力を読む（`value` が 0 か 1） |
 | `~/read_input` | `ReadSignal` | デジタル入力を読む（`value` が 0 か 1） |

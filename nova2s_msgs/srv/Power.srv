@@ -1,3 +1,4 @@
-# EnableRobot() / DisableRobot() / ClearError(), by the service's name. Nothing to ask.
+# EnableRobot() / DisableRobot() / ClearError() / RequestControl() / StartDrag() / StopDrag(),
+# by the service's name. Nothing to ask.
 ---
 DashboardResult result
