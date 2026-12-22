@@ -40,6 +40,11 @@ public:
     std::atomic<bool> request_control_does_nothing{false};  // answer it, stay out of TCP mode
     std::atomic<bool> swallow_request_control{false};  // run RequestControl() but never answer
     std::atomic<bool> robot_mode_garbled{false};  // answer RobotMode() with a sentence of no meaning
+    std::atomic<bool> robot_mode_empty{false};    // answer RobotMode() with no mode in the braces
+    // Out of TCP mode, say a longer sentence that begins "Control Mode Is Not Tcp", in two writes.
+    std::atomic<bool> not_tcp_said_in_two{false};
+    // Run RequestControl(), then answer with a sentence that mentions "occupied" but is not the refusal.
+    std::atomic<bool> request_control_says_occupied_after{false};
     std::atomic<int> drag_error_id{0};          // refuse StartDrag()/StopDrag() with this
     std::atomic<bool> drag_does_nothing{false}; // answer them, change nothing
     std::atomic<bool> swallow_drag{false};      // run StartDrag()/StopDrag() but never answer

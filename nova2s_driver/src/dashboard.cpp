@@ -246,6 +246,20 @@ bool says_not_tcp(const std::string & said)
   return plainly(said) == "control mode is not tcp";
 }
 
+bool says_occupied(const std::string & said)
+{
+  return plainly(said) == "connection refused, ip:port has been occupied";
+}
+
+bool carries_a_robot_mode(const Reply & reply)
+{
+  if (reply.values.size() != 1) {return false;}
+  const std::string & text = reply.values[0];
+  int mode = 0;
+  auto parsed = std::from_chars(text.data(), text.data() + text.size(), mode);
+  return !text.empty() && parsed.ec == std::errc() && parsed.ptr == text.data() + text.size();
+}
+
 std::string explain_refusal(const std::string & said)
 {
   const std::string plain = plainly(said);

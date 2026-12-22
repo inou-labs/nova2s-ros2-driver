@@ -53,6 +53,11 @@ std::string explain_refusal(const std::string & said);
 // Whether the controller said it is not in TCP/IP control mode ("Control Mode Is Not Tcp",
 // any case and spacing): the one answer that says which mode it is in.
 bool says_not_tcp(const std::string & said);
+// Whether the controller refused the connection because 29999 is held ("Connection refused,
+// IP:Port has been occupied", matched whole): the one refusal on which nothing ran.
+bool says_occupied(const std::string & said);
+// Whether a RobotMode() reply carries one RobotMode, a whole number (Codex on #11, round 2).
+bool carries_a_robot_mode(const Reply & reply);
 
 // What a non-zero ErrorID means (interface document chapter 5), for the log.
 std::string explain_error_id(int error_id);

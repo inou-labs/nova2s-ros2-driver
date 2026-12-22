@@ -52,16 +52,19 @@ bool open_shared_link(
   while (true) {
     if (!shared.link.connect(host, port, left_ms(), why)) {return false;}
     r = shared.link.call("RobotMode()", left_ms());
-    const bool occupied = r.outcome != DashboardLink::Outcome::kAnswered &&
-      r.said.find("occupied") != std::string::npos;
+    const bool occupied = r.outcome != DashboardLink::Outcome::kAnswered && says_occupied(r.said);
     if (!occupied || std::chrono::steady_clock::now() + kOccupiedRetry >= deadline) {break;}
     shared.link.close();
     std::this_thread::sleep_for(kOccupiedRetry);
   }
-  if (r.outcome != DashboardLink::Outcome::kAnswered || r.reply.error_id != 0) {
+  // An answer with no RobotMode in it says nothing of the port (Codex on #11, round 2).
+  const bool unusable = r.outcome == DashboardLink::Outcome::kAnswered && r.reply.error_id == 0 &&
+    !carries_a_robot_mode(r.reply);
+  if (r.outcome != DashboardLink::Outcome::kAnswered || r.reply.error_id != 0 || unusable) {
     if (not_tcp) {*not_tcp = r.outcome != DashboardLink::Outcome::kAnswered && says_not_tcp(r.said);}
     if (why) {
-      *why = "RobotMode() got " + outcome_name(r.outcome) + " (" +
+      *why = unusable ? "RobotMode() was answered without a RobotMode: \"" + r.said + "\"" :
+        "RobotMode() got " + outcome_name(r.outcome) + " (" +
         (r.outcome == DashboardLink::Outcome::kAnswered ?
         explain_error_id(r.reply.error_id) : std::string("-")) + "); the controller said " +
         (r.said.empty() ? std::string("nothing") : "\"" + r.said + "\"") + ", " +

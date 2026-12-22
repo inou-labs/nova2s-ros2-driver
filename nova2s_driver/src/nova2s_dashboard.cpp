@@ -742,6 +742,13 @@ Nova2sDashboard::Outcome Nova2sDashboard::request_control()
   if (!s) {return {RequestResult::kNoFeedback, kNan, 0};}
   const Feedback & f = s->feedback;
   if (auto no = judge(f)) {return *no;}
+  // Done, with the RobotMode of a packet after the answering probe (DashboardResult.msg), or
+  // NaN when none came in time (Codex on #11, round 2).
+  auto mode_after_the_probe = [&]() -> Outcome {
+      auto after = fresh_sample();
+      return {RequestResult::kDone,
+        after ? static_cast<double>(after->feedback.robot_mode) : kNan, 0};
+    };
   std::string why;
   bool not_tcp = false;
   // Already in TCP/IP mode: the probe is answered, and nothing is sent. A connection opened
@@ -753,7 +760,7 @@ Nova2sDashboard::Outcome Nova2sDashboard::request_control()
       &why, &not_tcp))
   {
     RCLCPP_INFO(logger_, "Already in TCP/IP mode; RequestControl() not sent");
-    return {RequestResult::kDone, static_cast<double>(f.robot_mode), 0};
+    return mode_after_the_probe();
   }
   // ONLY ON THE CONTROLLER'S OWN WORD that it is out of TCP/IP mode (Codex on #11): a probe
   // that timed out, was cut off or said something else may be a controller already in it.
@@ -769,6 +776,9 @@ Nova2sDashboard::Outcome Nova2sDashboard::request_control()
   const int answer_ms = config_.power_timeout_ms;
   DashboardLink::Result r;
   bool sent = false;
+  // Said before the last look at the arm, so nothing slow stands between that look and the
+  // sentence (Codex on #11, round 2).
+  RCLCPP_WARN(logger_, "Sending RequestControl(), as asked (the pendant gives up control)");
   while (true) {
     if (!link_->link.connect(
         config_.robot_ip, config_.dashboard_port, left_ms(config_.connect_timeout_ms), &why))
@@ -796,14 +806,12 @@ Nova2sDashboard::Outcome Nova2sDashboard::request_control()
         sent ? " again after \"occupied\"" : "");
       return {RequestResult::kCancelled, kNan, 0};
     }
-    if (!sent) {
-      RCLCPP_WARN(logger_, "Sending RequestControl(), as asked (the pendant gives up control)");
-    }
     sent = true;
     r = link_->link.call("RequestControl()", answer_ms);
     link_->link.close();  // its reply, answered or not, is not read again
-    const bool occupied = r.outcome != DashboardLink::Outcome::kAnswered &&
-      r.said.find("occupied") != std::string::npos;
+    // Only the whole refusal of the connection, on which nothing ran, is tried again; any
+    // other sentence may follow a RequestControl() that ran (Codex on #11, round 2).
+    const bool occupied = r.outcome != DashboardLink::Outcome::kAnswered && says_occupied(r.said);
     if (!occupied) {break;}
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
   }
@@ -825,7 +833,7 @@ Nova2sDashboard::Outcome Nova2sDashboard::request_control()
     RCLCPP_ERROR(logger_, "RequestControl() taken, but TCP/IP mode is not seen: %s", why.c_str());
     return {RequestResult::kNotReached, kNan, 0};
   }
-  return {RequestResult::kDone, static_cast<double>(f.robot_mode), 0};
+  return mode_after_the_probe();
 }
 
 Nova2sDashboard::Watch Nova2sDashboard::watch_at_rest(

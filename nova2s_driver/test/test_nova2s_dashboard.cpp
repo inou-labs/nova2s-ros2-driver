@@ -316,6 +316,41 @@ TEST_F(DashboardTest, SendsNoRequestControlWhenTheProbeFailsForAnotherReason)
   EXPECT_EQ(fake.count("RequestControl"), 0u);
 }
 
+// Codex on #11, round 2: a sentence that only BEGINS "Control Mode Is Not Tcp" says nothing
+// of the mode, even when it comes in two reads.
+TEST_F(DashboardTest, SendsNoRequestControlOnASentenceThatOnlyBeginsNotTcp)
+{
+  fake.set_enabled(false);
+  ASSERT_TRUE(bring_up());
+  fake.knobs.not_tcp_said_in_two = true;
+  fake.knobs.not_tcp_mode = true;
+  EXPECT_EQ(ask(RequestKind::kRequestControl).result, RequestResult::kPortUnusable);
+  EXPECT_EQ(fake.count("RequestControl"), 0u);
+}
+
+// Codex on #11, round 2: only the whole "occupied" refusal is tried again.
+TEST_F(DashboardTest, ARequestControlAnsweredWithAnotherOccupiedSentenceIsNoAnswerAndNotSentAgain)
+{
+  fake.set_enabled(false);
+  ASSERT_TRUE(bring_up());
+  fake.knobs.not_tcp_mode = true;
+  fake.knobs.request_control_says_occupied_after = true;
+  EXPECT_EQ(ask(RequestKind::kRequestControl).result, RequestResult::kNoAnswer);
+  EXPECT_EQ(fake.count("RequestControl"), 1u);
+}
+
+// Codex on #11, round 2: a probe answered without a RobotMode does not say TCP/IP mode.
+TEST_F(DashboardTest, AProbeAnsweredWithoutAModeIsNotTcpModeSeen)
+{
+  fake.set_enabled(false);
+  ASSERT_TRUE(bring_up());
+  fake.knobs.not_tcp_mode = true;
+  fake.knobs.robot_mode_empty = true;
+  auto a = ask(RequestKind::kRequestControl);
+  EXPECT_EQ(a.result, RequestResult::kNotReached);
+  EXPECT_EQ(fake.count("RequestControl"), 1u);
+}
+
 // Codex on #11: not while the arm moves.
 TEST_F(DashboardTest, SendsNoRequestControlWhileTheArmMoves)
 {

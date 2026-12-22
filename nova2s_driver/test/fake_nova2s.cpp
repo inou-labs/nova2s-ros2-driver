@@ -205,6 +205,12 @@ void FakeNova2s::serve_dashboard(int fd)
       if (delay_ms > 0) {
         std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
       }
+      if (knobs.not_tcp_said_in_two && text == "Control Mode Is Not Tcp") {
+        send_text(fd, text);
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        send_text(fd, ", operation prohibited");
+        continue;
+      }
       send_text(fd, text);
     }
   }
@@ -225,10 +231,12 @@ std::string FakeNova2s::answer(const std::string & sentence, bool * reply)
       *reply = false;
       return "";
     }
+    if (knobs.request_control_says_occupied_after) {return "Mode change: port occupied by TCP";}
     return "0,{},RequestControl();";
   }
   if (sentence == "RobotMode()" && knobs.robot_mode_garbled) {return "Something Else Entirely";}
   if (knobs.not_tcp_mode) {return "Control Mode Is Not Tcp";}
+  if (sentence == "RobotMode()" && knobs.robot_mode_empty) {return "0,{},RobotMode();";}
   if (sentence == "StartDrag()" || sentence == "StopDrag()") {
     if (knobs.drag_error_id != 0) {
       return std::to_string(knobs.drag_error_id.load()) + ",{}," + sentence + ";";

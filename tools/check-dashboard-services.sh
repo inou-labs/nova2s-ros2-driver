@@ -97,7 +97,7 @@ controller_manager:
 nova2s_dashboard_controller:
   ros__parameters:
     dashboard: nova2s_dashboard
-    answer_timeout_s: 5.0
+    answer_timeout_s: 8.0
     safety_state_rate_hz: 10.0
 YAML
 
