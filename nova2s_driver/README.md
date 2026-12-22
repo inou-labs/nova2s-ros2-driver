@@ -44,6 +44,10 @@ DobotStudio Pro、Inou Robot Studio の `nova2s` アダプタ、Dobot の ROS �
   - `RequestControl()`（TCP/IP 制御モードにする）は POWER_OFF（3）か DISABLED（4）からだけ送る。TCP/IP モードでない
     制御盤はほかの文に「Control Mode Is Not Tcp」と答えるので、新しい接続の上で送る。済んだと言うのは、その後に開いた
     新しい接続の `RobotMode()` が答えたときだけ（返事の ErrorID 0 では言わない）。もう TCP/IP モードなら何も送らない。
+    送るのは、探りの `RobotMode()` が「Control Mode Is Not Tcp」と断られたときだけ（時間切れ・切断・ほかの文では送らない）で、
+    腕が静止していて、締め切り（`connect_timeout_ms` の2倍と `power_timeout_ms` の2倍の和）の残りに応答と後の探りが収まるときだけ。
+    TCP/IP モードでない制御盤でも、起動（configure）は通す（`~/request_control` で出られるように）。ほかの要求と腕の有効化は
+    そのまま断られる。
     ペンダント（TP）へ戻す文は V4 に見当たらない。戻すのはペンダントか DobotStudio Pro で人が行う。
   - `StartDrag()` は ENABLE（5）・静止から、`StopDrag()` は BACKDRIVE（6）からだけ送る（人が腕を持っていてよいので
     静止は求めない）。済んだと言うのは、返事より新しい 30004 のパケットが 6・5 を言ったとき。

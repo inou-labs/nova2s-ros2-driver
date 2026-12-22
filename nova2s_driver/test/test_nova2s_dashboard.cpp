@@ -293,6 +293,53 @@ TEST_F(DashboardTest, SendsNoRequestControlWhenAlreadyInTcpMode)
   EXPECT_EQ(fake.count("RequestControl"), 0u);
 }
 
+// Codex on #11: a controller left at the pendant is configured all the same, so that
+// ~/request_control can be asked of it.
+TEST_F(DashboardTest, ConfiguresOutsideTcpModeAndRequestsControlThere)
+{
+  fake.set_enabled(false);
+  fake.knobs.not_tcp_mode = true;
+  ASSERT_TRUE(bring_up());
+  EXPECT_EQ(ask(RequestKind::kReadInput, 1).result, RequestResult::kPortUnusable);
+  EXPECT_EQ(ask(RequestKind::kRequestControl).result, RequestResult::kDone);
+  EXPECT_EQ(fake.count("RequestControl"), 1u);
+  EXPECT_EQ(ask(RequestKind::kReadInput, 1).result, RequestResult::kDone);
+}
+
+// Codex on #11: only "Control Mode Is Not Tcp" says the mode; any other failed probe sends nothing.
+TEST_F(DashboardTest, SendsNoRequestControlWhenTheProbeFailsForAnotherReason)
+{
+  fake.set_enabled(false);
+  ASSERT_TRUE(bring_up());
+  fake.knobs.robot_mode_garbled = true;
+  EXPECT_EQ(ask(RequestKind::kRequestControl).result, RequestResult::kPortUnusable);
+  EXPECT_EQ(fake.count("RequestControl"), 0u);
+}
+
+// Codex on #11: not while the arm moves.
+TEST_F(DashboardTest, SendsNoRequestControlWhileTheArmMoves)
+{
+  fake.set_enabled(false);
+  fake.set_mode(4);
+  ASSERT_TRUE(bring_up());
+  fake.knobs.not_tcp_mode = true;
+  fake.move_by_itself({30, 0, 0, 0, 0, 0}, 3.0);
+  std::this_thread::sleep_for(50ms);
+  EXPECT_EQ(ask(RequestKind::kRequestControl).result, RequestResult::kMoving);
+  EXPECT_EQ(fake.count("RequestControl"), 0u);
+}
+
+// Codex on #11: a RequestControl() whose answer was lost may or may not have run.
+TEST_F(DashboardTest, ARequestControlWithoutAnAnswerIsNoAnswer)
+{
+  fake.set_enabled(false);
+  ASSERT_TRUE(bring_up());
+  fake.knobs.not_tcp_mode = true;
+  fake.knobs.swallow_request_control = true;
+  EXPECT_EQ(ask(RequestKind::kRequestControl).result, RequestResult::kNoAnswer);
+  EXPECT_EQ(fake.count("RequestControl"), 1u);
+}
+
 TEST_F(DashboardTest, RequestsControlOnlyFromDisabledOrPoweredOff)
 {
   ASSERT_TRUE(bring_up());  // the fake starts enabled
@@ -342,6 +389,19 @@ TEST_F(DashboardTest, DragStartsOnlyFromEnableAtRestAndStopsOnlyFromDrag)
   EXPECT_EQ(ask(RequestKind::kStartDrag).result, RequestResult::kWrongState);  // RUNNING
   EXPECT_EQ(fake.count("StartDrag"), 0u);
   EXPECT_EQ(fake.count("StopDrag"), 0u);
+}
+
+// Codex on #11: a StartDrag() whose answer was lost may or may not have run; sent once,
+// and the next request judges the arm afresh (in drag now, so a second StartDrag() is refused).
+TEST_F(DashboardTest, ADragWithoutAnAnswerIsNoAnswerAndNotSentAgain)
+{
+  ASSERT_TRUE(bring_up());
+  fake.knobs.swallow_drag = true;
+  EXPECT_EQ(ask(RequestKind::kStartDrag).result, RequestResult::kNoAnswer);
+  EXPECT_EQ(fake.count("StartDrag"), 1u);
+  fake.knobs.swallow_drag = false;
+  EXPECT_EQ(ask(RequestKind::kStartDrag).result, RequestResult::kWrongState);
+  EXPECT_EQ(fake.count("StartDrag"), 1u);
 }
 
 TEST_F(DashboardTest, ADragTakenButNotSeenIsNotReached)
@@ -490,10 +550,11 @@ TEST_F(DashboardTest, AFailedProbeIsTriedAgainByTheNextRequest)
   arm = make_arm();
   ASSERT_EQ(arm->on_configure(state), CallbackReturn::SUCCESS);
   ASSERT_EQ(arm->on_error(state), CallbackReturn::SUCCESS);  // closes the shared port
-  fake.knobs.not_tcp_mode = true;
-  EXPECT_EQ(arm->on_configure(state), CallbackReturn::FAILURE);  // RobotMode() refused
+  // Not "Not Tcp" (which configures, Codex on #11): a probe that says nothing of the mode.
+  fake.knobs.robot_mode_garbled = true;
+  EXPECT_EQ(arm->on_configure(state), CallbackReturn::FAILURE);  // RobotMode() unreadable
   EXPECT_EQ(ask(RequestKind::kReadInput, 1).result, RequestResult::kPortUnusable);
-  fake.knobs.not_tcp_mode = false;
+  fake.knobs.robot_mode_garbled = false;
   EXPECT_EQ(ask(RequestKind::kReadInput, 1).result, RequestResult::kDone);
 }
 

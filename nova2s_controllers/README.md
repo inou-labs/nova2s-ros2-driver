@@ -21,7 +21,7 @@
 | 名前 | 意味 |
 |---|---|
 | `dashboard` | ダッシュボードのハードウェアの名前（`<ros2_control name>`）。GPIO の接頭辞 |
-| `answer_timeout_s` | 1つの要求の答えを待つ時間。(0, 60]。ハードウェアの `power_timeout_ms` の2倍に余裕を足した値にする（応答と見張り） |
+| `answer_timeout_s` | 1つの要求の答えを待つ時間。(0, 60]。ハードウェアの `power_timeout_ms` の2倍に余裕を足した値にする（応答と見張り）。`~/request_control` を使うなら、`connect_timeout_ms` の2倍と `power_timeout_ms` の2倍の和に余裕を足した値以上（2つの接続と探り・応答・後の探り。ハードウェアはこの和を締め切りにし、残りが足りなければ送らない） |
 | `safety_state_rate_hz` | `~/safety_state` を出す頻度。(0, 100] |
 
 ## サービス

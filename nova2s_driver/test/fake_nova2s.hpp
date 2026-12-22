@@ -38,8 +38,11 @@ public:
                                                 // but RequestControl(), which ends it
     std::atomic<int> request_control_error_id{0};    // refuse RequestControl() with this
     std::atomic<bool> request_control_does_nothing{false};  // answer it, stay out of TCP mode
+    std::atomic<bool> swallow_request_control{false};  // run RequestControl() but never answer
+    std::atomic<bool> robot_mode_garbled{false};  // answer RobotMode() with a sentence of no meaning
     std::atomic<int> drag_error_id{0};          // refuse StartDrag()/StopDrag() with this
     std::atomic<bool> drag_does_nothing{false}; // answer them, change nothing
+    std::atomic<bool> swallow_drag{false};      // run StartDrag()/StopDrag() but never answer
     std::atomic<int> robot_type{162};
     std::atomic<int> feedback_lag_ms{0};        // report the joints as they were this long ago
     std::atomic<int> safety_state{0xff};        // offset 1420, active-low bits

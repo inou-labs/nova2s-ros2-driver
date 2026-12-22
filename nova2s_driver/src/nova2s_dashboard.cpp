@@ -193,12 +193,21 @@ CallbackReturn Nova2sDashboard::on_configure(const rclcpp_lifecycle::State &)
   }
   link_ = shared_link_for(config_.robot_ip, config_.dashboard_port);
   bool opened;
+  bool not_tcp = false;
   {
     std::lock_guard<std::mutex> lock(link_->mutex);
     opened = open_shared_link(
-      *link_, config_.robot_ip, config_.dashboard_port, config_.connect_timeout_ms, &why);
+      *link_, config_.robot_ip, config_.dashboard_port, config_.connect_timeout_ms, &why,
+      &not_tcp);
   }
-  if (!opened) {
+  // OUT OF TCP/IP MODE IS NOT A FAILURE HERE (2026-12-22, Codex on #11): ~/request_control is
+  // how it is left, and it runs only on a configured dashboard. Every other request opens the
+  // link again and says why it cannot.
+  if (!opened && not_tcp) {
+    RCLCPP_WARN(
+      logger_, "Command port %u: the controller is not in TCP/IP control mode; "
+      "~/request_control asks for it", config_.dashboard_port);
+  } else if (!opened) {
     RCLCPP_ERROR(logger_, "Command port %u: %s", config_.dashboard_port, why.c_str());
     link_.reset();
     feedback_.stop();
@@ -708,51 +717,96 @@ Nova2sDashboard::Outcome Nova2sDashboard::request_control()
   // Tcp", the probe RobotMode() of open_shared_link included, so this one runs on a
   // connection of its own making. Evidence of the mode is a RobotMode() answered afterwards,
   // on a new connection (open_shared_link's probe), never RequestControl()'s own reply.
+  //
+  // ONE DEADLINE FOR ALL OF IT (Codex on #11): two connections with their probes and two
+  // power_timeout_ms (the answer, and what is left for the probe after it). The controller's
+  // answer_timeout_s is set above this (nova2s_controllers/README.md). Each step gets what is
+  // left; nothing is sent once too little is.
+  const auto deadline = Clock::now() +
+    std::chrono::milliseconds(2 * config_.connect_timeout_ms + 2 * config_.power_timeout_ms);
+  auto left_ms = [&deadline](int at_most) {
+      const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+        deadline - Clock::now()).count();
+      return static_cast<int>(std::max<long long>(0, std::min<long long>(at_most, left)));
+    };
+  auto judge = [this](const Feedback & f) -> std::optional<Outcome> {
+      if (in_alarm(f) || f.collision_state != 0) {return Outcome{RequestResult::kAlarm, kNan, 0};}
+      if (f.robot_mode != kPoweredOff && f.robot_mode != kDisabled) {
+        return Outcome{RequestResult::kWrongState, static_cast<double>(f.robot_mode), 0};
+      }
+      // AT REST, as for any other request that changes the controller (Codex on #11).
+      if (!at_rest(f)) {return Outcome{RequestResult::kMoving, static_cast<double>(f.robot_mode), 0};}
+      return std::nullopt;
+    };
   auto s = fresh_sample();
   if (!s) {return {RequestResult::kNoFeedback, kNan, 0};}
   const Feedback & f = s->feedback;
-  if (in_alarm(f) || f.collision_state != 0) {return {RequestResult::kAlarm, kNan, 0};}
-  if (f.robot_mode != kPoweredOff && f.robot_mode != kDisabled) {
-    return {RequestResult::kWrongState, static_cast<double>(f.robot_mode), 0};
-  }
+  if (auto no = judge(f)) {return *no;}
   std::string why;
+  bool not_tcp = false;
   // Already in TCP/IP mode: the probe is answered, and nothing is sent. A connection opened
   // earlier says nothing of the mode now (the pendant may have taken it since): a new one is
   // opened, and its probe asked (the arm is not servoing here: run() checked, holding the mutex).
   link_->link.close();
   if (open_shared_link(
-      *link_, config_.robot_ip, config_.dashboard_port, config_.connect_timeout_ms, &why))
+      *link_, config_.robot_ip, config_.dashboard_port, left_ms(config_.connect_timeout_ms),
+      &why, &not_tcp))
   {
     RCLCPP_INFO(logger_, "Already in TCP/IP mode; RequestControl() not sent");
     return {RequestResult::kDone, static_cast<double>(f.robot_mode), 0};
   }
-  if (!link_->link.connect(
-      config_.robot_ip, config_.dashboard_port, config_.connect_timeout_ms, &why))
-  {
-    RCLCPP_ERROR(logger_, "Command port %u: %s", config_.dashboard_port, why.c_str());
+  // ONLY ON THE CONTROLLER'S OWN WORD that it is out of TCP/IP mode (Codex on #11): a probe
+  // that timed out, was cut off or said something else may be a controller already in it.
+  if (!not_tcp) {
+    RCLCPP_ERROR(
+      logger_, "RequestControl() not sent: the probe did not say the mode is not TCP: %s",
+      why.c_str());
     return {RequestResult::kPortUnusable, kNan, 0};
   }
-  // Judged again on a packet newer than the probe and the new connection.
-  s = fresh_sample();
-  if (!s) {
-    link_->link.close();
-    return {RequestResult::kNoFeedback, kNan, 0};
+  // Our probe's connection just closed: the controller may still hold it and refuse this one
+  // as "occupied" (nothing it is sent on it runs). That refusal alone is waited out, as
+  // open_shared_link does, within the deadline; nothing else is retried.
+  const int answer_ms = config_.power_timeout_ms;
+  DashboardLink::Result r;
+  bool sent = false;
+  while (true) {
+    if (!link_->link.connect(
+        config_.robot_ip, config_.dashboard_port, left_ms(config_.connect_timeout_ms), &why))
+    {
+      RCLCPP_ERROR(logger_, "Command port %u: %s", config_.dashboard_port, why.c_str());
+      return {RequestResult::kPortUnusable, kNan, 0};
+    }
+    // Judged again on a packet newer than the probe and the new connection.
+    s = fresh_sample();
+    if (!s) {
+      link_->link.close();
+      return {RequestResult::kNoFeedback, kNan, 0};
+    }
+    if (auto no = judge(s->feedback)) {
+      link_->link.close();
+      return *no;
+    }
+    // Enough time left for the whole answer and the probe after it, or nothing goes out.
+    if (left_ms(answer_ms + config_.connect_timeout_ms) < answer_ms + config_.connect_timeout_ms ||
+      !still_fresh(*s))
+    {
+      link_->link.close();
+      RCLCPP_ERROR(
+        logger_, "RequestControl() not sent%s: too little of its time is left",
+        sent ? " again after \"occupied\"" : "");
+      return {RequestResult::kCancelled, kNan, 0};
+    }
+    if (!sent) {
+      RCLCPP_WARN(logger_, "Sending RequestControl(), as asked (the pendant gives up control)");
+    }
+    sent = true;
+    r = link_->link.call("RequestControl()", answer_ms);
+    link_->link.close();  // its reply, answered or not, is not read again
+    const bool occupied = r.outcome != DashboardLink::Outcome::kAnswered &&
+      r.said.find("occupied") != std::string::npos;
+    if (!occupied) {break;}
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
   }
-  if (in_alarm(s->feedback) || s->feedback.collision_state != 0) {
-    link_->link.close();
-    return {RequestResult::kAlarm, kNan, 0};
-  }
-  if (s->feedback.robot_mode != kPoweredOff && s->feedback.robot_mode != kDisabled) {
-    link_->link.close();
-    return {RequestResult::kWrongState, static_cast<double>(s->feedback.robot_mode), 0};
-  }
-  RCLCPP_WARN(logger_, "Sending RequestControl(), as asked (the pendant gives up control)");
-  if (!still_fresh(*s)) {
-    link_->link.close();
-    return {RequestResult::kNoFeedback, kNan, 0};
-  }
-  auto r = link_->link.call("RequestControl()", config_.power_timeout_ms);
-  link_->link.close();  // its reply, answered or not, is not read again
   if (r.outcome != DashboardLink::Outcome::kAnswered) {
     RCLCPP_ERROR(
       logger_, "RequestControl(): %s (the controller said \"%s\"); it may or may not have run",
@@ -765,7 +819,8 @@ Nova2sDashboard::Outcome Nova2sDashboard::request_control()
     return {RequestResult::kControllerRefused, kNan, r.reply.error_id};
   }
   if (!open_shared_link(
-      *link_, config_.robot_ip, config_.dashboard_port, config_.connect_timeout_ms, &why))
+      *link_, config_.robot_ip, config_.dashboard_port,
+      std::max(1, left_ms(config_.connect_timeout_ms)), &why))
   {
     RCLCPP_ERROR(logger_, "RequestControl() taken, but TCP/IP mode is not seen: %s", why.c_str());
     return {RequestResult::kNotReached, kNan, 0};

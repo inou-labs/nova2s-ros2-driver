@@ -221,7 +221,9 @@ std::optional<std::vector<std::int32_t>> parse_error_ids(const Reply & reply, st
   return ids;
 }
 
-std::string explain_refusal(const std::string & said)
+namespace
+{
+std::string plainly(const std::string & said)
 {
   std::string plain;
   bool space = false;
@@ -235,6 +237,18 @@ std::string explain_refusal(const std::string & said)
     plain += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
   }
   if (!plain.empty() && plain.back() == ';') {plain.pop_back();}
+  return plain;
+}
+}  // namespace
+
+bool says_not_tcp(const std::string & said)
+{
+  return plainly(said) == "control mode is not tcp";
+}
+
+std::string explain_refusal(const std::string & said)
+{
+  const std::string plain = plainly(said);
   if (plain == "connection refused, ip:port has been occupied") {
     return "the command port (29999) is already held by something else. It takes ONE client: "
            "close the other program (DobotStudio Pro, Inou Robot Studio's nova2s adapter, "
@@ -242,7 +256,7 @@ std::string explain_refusal(const std::string & said)
   }
   if (plain == "control mode is not tcp") {
     return "the controller is NOT IN TCP/IP CONTROL MODE and does nothing it is sent. A person "
-           "switches it at the machine; this driver never sends RequestControl().";
+           "switches it at the machine, or the dashboard's ~/request_control asks for it.";
   }
   return "a sentence this driver has no reading for. It is the controller's own words.";
 }

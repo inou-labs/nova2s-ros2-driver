@@ -1,5 +1,7 @@
 #include "nova2s_driver/dashboard_link.hpp"
 
+#include "nova2s_driver/dashboard.hpp"
+
 #include <algorithm>
 #include <chrono>
 
@@ -128,6 +130,13 @@ DashboardLink::Result DashboardLink::call(const std::string & command, int timeo
       if (late == unanswered_.end()) {return finish(Outcome::kUnreadable);}
       unanswered_.erase(late);  // the late reply to an earlier command: skipped, not used
       end = buffer_.find(';');
+    }
+    // A controller out of TCP/IP mode says so without the ';' that ends a reply. Once that
+    // whole sentence is here nothing else is coming: said at once (unreadable, so the link is
+    // out of step as after a lost reply) rather than after the whole timeout (Codex on #11).
+    if (says_not_tcp(buffer_)) {
+      result.said = buffer_;
+      return finish(Outcome::kUnreadable);
     }
 
     const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(

@@ -223,12 +223,21 @@ CallbackReturn Nova2sSystem::on_configure(const rclcpp_lifecycle::State &)
     // The connection the dashboard may already hold, or a new one (shared_link.hpp).
     link_ = shared_link_for(config_.robot_ip, config_.dashboard_port);
     bool opened;
+    bool not_tcp = false;
     {
       std::lock_guard<std::mutex> lock(link_->mutex);
       opened = open_shared_link(
-        *link_, config_.robot_ip, config_.dashboard_port, config_.connect_timeout_ms, &why);
+        *link_, config_.robot_ip, config_.dashboard_port, config_.connect_timeout_ms, &why,
+        &not_tcp);
     }
-    if (!opened) {
+    // Out of TCP/IP mode, configured all the same (Codex on #11): the dashboard's
+    // ~/request_control is how it is left. Activation opens the link again and refuses to
+    // servo a controller still out of TCP/IP mode.
+    if (!opened && not_tcp) {
+      RCLCPP_WARN(
+        logger_, "Command port %u: not in TCP/IP control mode; the arm activates once it is",
+        config_.dashboard_port);
+    } else if (!opened) {
       RCLCPP_ERROR(logger_, "Command port %u: %s", config_.dashboard_port, why.c_str());
       release_link(false);
       feedback_.stop();

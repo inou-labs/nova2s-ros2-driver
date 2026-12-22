@@ -221,14 +221,23 @@ std::string FakeNova2s::answer(const std::string & sentence, bool * reply)
       return std::to_string(knobs.request_control_error_id.load()) + ",{},RequestControl();";
     }
     if (!knobs.request_control_does_nothing) {knobs.not_tcp_mode = false;}
+    if (knobs.swallow_request_control) {
+      *reply = false;
+      return "";
+    }
     return "0,{},RequestControl();";
   }
+  if (sentence == "RobotMode()" && knobs.robot_mode_garbled) {return "Something Else Entirely";}
   if (knobs.not_tcp_mode) {return "Control Mode Is Not Tcp";}
   if (sentence == "StartDrag()" || sentence == "StopDrag()") {
     if (knobs.drag_error_id != 0) {
       return std::to_string(knobs.drag_error_id.load()) + ",{}," + sentence + ";";
     }
     if (!knobs.drag_does_nothing) {dragging_ = sentence == "StartDrag()";}
+    if (knobs.swallow_drag) {
+      *reply = false;
+      return "";
+    }
     return "0,{}," + sentence + ";";
   }
   if (sentence == "RobotMode()") {

@@ -50,6 +50,9 @@ std::optional<std::vector<std::int32_t>> parse_error_ids(const Reply & reply, st
 
 // What a sentence that is not a reply means, where this driver knows. Matched whole.
 std::string explain_refusal(const std::string & said);
+// Whether the controller said it is not in TCP/IP control mode ("Control Mode Is Not Tcp",
+// any case and spacing): the one answer that says which mode it is in.
+bool says_not_tcp(const std::string & said);
 
 // What a non-zero ErrorID means (interface document chapter 5), for the log.
 std::string explain_error_id(int error_id);
