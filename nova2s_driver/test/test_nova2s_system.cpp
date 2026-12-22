@@ -129,11 +129,15 @@ TEST_F(Nova2sSystemTest, RefusesToConfigureWhenTheCommandPortIsTaken)
   EXPECT_EQ(hw->on_configure(state), CallbackReturn::FAILURE);
 }
 
-TEST_F(Nova2sSystemTest, RefusesToConfigureOutsideTcpControlMode)
+// Configured outside TCP/IP mode (the dashboard's ~/request_control leaves it, Codex on #11),
+// never activated there: nothing is servoed on a controller that does nothing it is sent.
+TEST_F(Nova2sSystemTest, ConfiguresButRefusesToActivateOutsideTcpControlMode)
 {
   fake.knobs.not_tcp_mode = true;
   ASSERT_EQ(init_commanding(), CallbackReturn::SUCCESS);
-  EXPECT_EQ(hw->on_configure(state), CallbackReturn::FAILURE);
+  EXPECT_EQ(hw->on_configure(state), CallbackReturn::SUCCESS);
+  EXPECT_EQ(hw->on_activate(state), CallbackReturn::FAILURE);
+  EXPECT_EQ(fake.count("ServoJ"), 0u);
 }
 
 TEST_F(Nova2sSystemTest, RefusesToActivateADisabledArmAndSendsNothingToChangeIt)

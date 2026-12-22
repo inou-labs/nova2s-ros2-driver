@@ -17,8 +17,10 @@
 - **実機を動かすコマンドは、ユーザーの明示の指示なしに実行しない。** 確かめは偽のコントローラ
   （`nova2s_driver/test/fake_nova2s.cpp`）か mock で行う。偽物で通ることは実機の確認ではない。
 - `docs/development/hardware-safety-rules.md` と `docs/development/human-approval-gates.md` に従う。
-- **`RequestControl()` は送らない。** TCP/IP 制御モードにするのは部屋にいる人。
-- **`EnableRobot()`・`DisableRobot()`・`ClearError()` は、それ専用のサービスで呼ばれたときだけ送る**
+- **`RequestControl()` は、それ専用のサービス（`~/request_control`）で呼ばれたときだけ送る**（2026-12-22 ユーザー決定
+  「RequestControl() は送っていいよ」。それまでは送らない決まりで、TCP/IP 制御モードにするのは部屋にいる人だった）。
+  ペンダントへ戻す文は無いので、戻すのは人。
+- **`EnableRobot()`・`DisableRobot()`・`ClearError()`・`StartDrag()`・`StopDrag()` は、それ専用のサービスで呼ばれたときだけ送る**
   （Web アプリの規則「有効化タブのボタンからだけ」を保つ）。接続・起動・指令・停止・回復・終了の経路からは送らない。
 - 受理は到着でも停止でもない。停止と到着は、指令より新しい読み（30004 のパケット）で言う。
 - 指令できるのは監督ノード（`inou-robot-studio-ros2` の `inou_arm_supervisor`）を通したものだけにする。

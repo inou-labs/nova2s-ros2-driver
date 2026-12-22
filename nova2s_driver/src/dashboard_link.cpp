@@ -1,10 +1,16 @@
 #include "nova2s_driver/dashboard_link.hpp"
 
+#include "nova2s_driver/dashboard.hpp"
+
 #include <algorithm>
 #include <chrono>
 
 namespace nova2s_driver
 {
+
+// How long "Control Mode Is Not Tcp" must stand with nothing after it to be the whole answer.
+constexpr long long kNotTcpQuietMs = 100;
+
 
 std::string outcome_name(DashboardLink::Outcome outcome)
 {
@@ -129,17 +135,30 @@ DashboardLink::Result DashboardLink::call(const std::string & command, int timeo
       unanswered_.erase(late);  // the late reply to an earlier command: skipped, not used
       end = buffer_.find(';');
     }
-
+    // A controller out of TCP/IP mode says so without the ';' that ends a reply. Once that
+    // whole sentence is here nothing else is coming: said at once (unreadable, so the link is
+    // out of step as after a lost reply) rather than after the whole timeout (Codex on #11).
+    // Only once nothing more follows for a moment: a sentence that merely BEGINS so, split
+    // across two reads, is something else (Codex on #11, round 2).
     const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
       deadline - clock::now()).count();
+    const bool so_far_not_tcp = says_not_tcp(buffer_);
     if (left <= 0) {
       result.said = buffer_;
       return finish(Outcome::kTimedOut);
     }
     std::uint8_t chunk[2048];
     std::size_t n = 0;
-    auto io = socket_.receive(chunk, sizeof(chunk), &n, static_cast<int>(left));
-    if (io == TcpSocket::Io::kTimedOut) {continue;}
+    const int wait_ms = so_far_not_tcp ?
+      static_cast<int>(std::min<long long>(left, kNotTcpQuietMs)) : static_cast<int>(left);
+    auto io = socket_.receive(chunk, sizeof(chunk), &n, wait_ms);
+    if (io == TcpSocket::Io::kTimedOut) {
+      if (so_far_not_tcp) {
+        result.said = buffer_;
+        return finish(Outcome::kUnreadable);
+      }
+      continue;
+    }
     if (io != TcpSocket::Io::kOk) {
       result.said = buffer_;
       socket_.close();

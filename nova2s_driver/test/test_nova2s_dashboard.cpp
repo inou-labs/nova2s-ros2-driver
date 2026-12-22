@@ -78,8 +78,8 @@ protected:
     stop_arm_loop();
     arm.reset();
     dashboard.reset();
-    // Never, by any path.
-    EXPECT_EQ(fake.count("RequestControl"), 0u);
+    // Never by any path but the request that asks for it, and at most once each.
+    EXPECT_LE(fake.count("RequestControl"), control_asked);
   }
 
   bool bring_up()
@@ -141,6 +141,7 @@ protected:
   // caller would; a test of BUSY itself uses send().
   Answer ask(RequestKind kind, int terminal = 0, double value = 0.0)
   {
+    if (kind == RequestKind::kRequestControl) {++control_asked;}
     const auto until = std::chrono::steady_clock::now() + 3s;
     while (true) {
       send(kind, terminal, value);
@@ -224,6 +225,7 @@ protected:
   double seq = 0.0;
   std::vector<hardware_interface::StateInterface> arm_states;
   std::vector<hardware_interface::CommandInterface> arm_commands;
+  std::size_t control_asked = 0;  // how many times a test asked for RequestControl()
   std::thread arm_loop;
   std::atomic<bool> arm_running{false};
   std::atomic<bool> arm_error{false};
@@ -234,7 +236,8 @@ TEST_F(DashboardTest, SendsNothingOnTheWayUp)
 {
   ASSERT_TRUE(bring_up());
   for (int i = 0; i < 20; ++i) {cycle(); std::this_thread::sleep_for(8ms);}
-  for (const char * never : {"EnableRobot", "DisableRobot", "ClearError", "DOInstant"}) {
+  for (const char * never : {"EnableRobot", "DisableRobot", "ClearError", "DOInstant", "RequestControl", "StartDrag",
+      "StopDrag"}) {
     EXPECT_EQ(fake.count(never), 0u) << never;
   }
 }
@@ -268,6 +271,179 @@ TEST_F(DashboardTest, EnablesADisabledArmAndSaysSoFromThePacket)
   EXPECT_EQ(a.result, RequestResult::kDone);
   EXPECT_EQ(a.value, 5.0);
   EXPECT_EQ(fake.count("EnableRobot"), 1u);
+}
+
+// The control mode and drag (2026-12-22).
+TEST_F(DashboardTest, RequestsControlOutsideTcpModeAndSaysSoFromAnAnsweredProbe)
+{
+  fake.set_enabled(false);
+  ASSERT_TRUE(bring_up());
+  fake.knobs.not_tcp_mode = true;
+  auto a = ask(RequestKind::kRequestControl);
+  EXPECT_EQ(a.result, RequestResult::kDone);
+  EXPECT_EQ(fake.count("RequestControl"), 1u);
+  EXPECT_EQ(ask(RequestKind::kReadInput, 1).result, RequestResult::kDone);  // usable again
+}
+
+TEST_F(DashboardTest, SendsNoRequestControlWhenAlreadyInTcpMode)
+{
+  fake.set_enabled(false);
+  ASSERT_TRUE(bring_up());
+  EXPECT_EQ(ask(RequestKind::kRequestControl).result, RequestResult::kDone);
+  EXPECT_EQ(fake.count("RequestControl"), 0u);
+}
+
+// Codex on #11: a controller left at the pendant is configured all the same, so that
+// ~/request_control can be asked of it.
+TEST_F(DashboardTest, ConfiguresOutsideTcpModeAndRequestsControlThere)
+{
+  fake.set_enabled(false);
+  fake.knobs.not_tcp_mode = true;
+  ASSERT_TRUE(bring_up());
+  EXPECT_EQ(ask(RequestKind::kReadInput, 1).result, RequestResult::kPortUnusable);
+  EXPECT_EQ(ask(RequestKind::kRequestControl).result, RequestResult::kDone);
+  EXPECT_EQ(fake.count("RequestControl"), 1u);
+  EXPECT_EQ(ask(RequestKind::kReadInput, 1).result, RequestResult::kDone);
+}
+
+// Codex on #11: only "Control Mode Is Not Tcp" says the mode; any other failed probe sends nothing.
+TEST_F(DashboardTest, SendsNoRequestControlWhenTheProbeFailsForAnotherReason)
+{
+  fake.set_enabled(false);
+  ASSERT_TRUE(bring_up());
+  fake.knobs.robot_mode_garbled = true;
+  EXPECT_EQ(ask(RequestKind::kRequestControl).result, RequestResult::kPortUnusable);
+  EXPECT_EQ(fake.count("RequestControl"), 0u);
+}
+
+// Codex on #11, round 2: a sentence that only BEGINS "Control Mode Is Not Tcp" says nothing
+// of the mode, even when it comes in two reads.
+TEST_F(DashboardTest, SendsNoRequestControlOnASentenceThatOnlyBeginsNotTcp)
+{
+  fake.set_enabled(false);
+  ASSERT_TRUE(bring_up());
+  fake.knobs.not_tcp_said_in_two = true;
+  fake.knobs.not_tcp_mode = true;
+  EXPECT_EQ(ask(RequestKind::kRequestControl).result, RequestResult::kPortUnusable);
+  EXPECT_EQ(fake.count("RequestControl"), 0u);
+}
+
+// Codex on #11, round 2: only the whole "occupied" refusal is tried again.
+TEST_F(DashboardTest, ARequestControlAnsweredWithAnotherOccupiedSentenceIsNoAnswerAndNotSentAgain)
+{
+  fake.set_enabled(false);
+  ASSERT_TRUE(bring_up());
+  fake.knobs.not_tcp_mode = true;
+  fake.knobs.request_control_says_occupied_after = true;
+  EXPECT_EQ(ask(RequestKind::kRequestControl).result, RequestResult::kNoAnswer);
+  EXPECT_EQ(fake.count("RequestControl"), 1u);
+}
+
+// Codex on #11, round 2: a probe answered without a RobotMode does not say TCP/IP mode.
+TEST_F(DashboardTest, AProbeAnsweredWithoutAModeIsNotTcpModeSeen)
+{
+  fake.set_enabled(false);
+  ASSERT_TRUE(bring_up());
+  fake.knobs.not_tcp_mode = true;
+  fake.knobs.robot_mode_empty = true;
+  auto a = ask(RequestKind::kRequestControl);
+  EXPECT_EQ(a.result, RequestResult::kNotReached);
+  EXPECT_EQ(fake.count("RequestControl"), 1u);
+}
+
+// Codex on #11: not while the arm moves.
+TEST_F(DashboardTest, SendsNoRequestControlWhileTheArmMoves)
+{
+  fake.set_enabled(false);
+  fake.set_mode(4);
+  ASSERT_TRUE(bring_up());
+  fake.knobs.not_tcp_mode = true;
+  fake.move_by_itself({30, 0, 0, 0, 0, 0}, 3.0);
+  std::this_thread::sleep_for(50ms);
+  EXPECT_EQ(ask(RequestKind::kRequestControl).result, RequestResult::kMoving);
+  EXPECT_EQ(fake.count("RequestControl"), 0u);
+}
+
+// Codex on #11: a RequestControl() whose answer was lost may or may not have run.
+TEST_F(DashboardTest, ARequestControlWithoutAnAnswerIsNoAnswer)
+{
+  fake.set_enabled(false);
+  ASSERT_TRUE(bring_up());
+  fake.knobs.not_tcp_mode = true;
+  fake.knobs.swallow_request_control = true;
+  EXPECT_EQ(ask(RequestKind::kRequestControl).result, RequestResult::kNoAnswer);
+  EXPECT_EQ(fake.count("RequestControl"), 1u);
+}
+
+TEST_F(DashboardTest, RequestsControlOnlyFromDisabledOrPoweredOff)
+{
+  ASSERT_TRUE(bring_up());  // the fake starts enabled
+  fake.knobs.not_tcp_mode = true;
+  EXPECT_EQ(ask(RequestKind::kRequestControl).result, RequestResult::kWrongState);
+  EXPECT_EQ(fake.count("RequestControl"), 0u);
+}
+
+TEST_F(DashboardTest, ARequestControlTakenButNotSeenIsNotReached)
+{
+  fake.set_enabled(false);
+  ASSERT_TRUE(bring_up());
+  fake.knobs.not_tcp_mode = true;
+  fake.knobs.request_control_does_nothing = true;
+  EXPECT_EQ(ask(RequestKind::kRequestControl).result, RequestResult::kNotReached);
+  EXPECT_EQ(fake.count("RequestControl"), 1u);
+}
+
+TEST_F(DashboardTest, ARefusedRequestControlCarriesTheErrorId)
+{
+  fake.set_enabled(false);
+  ASSERT_TRUE(bring_up());
+  fake.knobs.not_tcp_mode = true;
+  fake.knobs.request_control_error_id = -1;
+  auto a = ask(RequestKind::kRequestControl);
+  EXPECT_EQ(a.result, RequestResult::kControllerRefused);
+  EXPECT_EQ(a.error_id, -1);
+}
+
+TEST_F(DashboardTest, StartsAndStopsDragAndSaysSoFromThePacket)
+{
+  ASSERT_TRUE(bring_up());
+  auto a = ask(RequestKind::kStartDrag);
+  EXPECT_EQ(a.result, RequestResult::kDone);
+  EXPECT_EQ(a.value, 6.0);
+  auto b = ask(RequestKind::kStopDrag);
+  EXPECT_EQ(b.result, RequestResult::kDone);
+  EXPECT_EQ(b.value, 5.0);
+}
+
+TEST_F(DashboardTest, DragStartsOnlyFromEnableAtRestAndStopsOnlyFromDrag)
+{
+  ASSERT_TRUE(bring_up());
+  EXPECT_EQ(ask(RequestKind::kStopDrag).result, RequestResult::kWrongState);
+  fake.move_by_itself({10, 0, 0, 0, 0, 0}, 2.0);
+  std::this_thread::sleep_for(50ms);
+  EXPECT_EQ(ask(RequestKind::kStartDrag).result, RequestResult::kWrongState);  // RUNNING
+  EXPECT_EQ(fake.count("StartDrag"), 0u);
+  EXPECT_EQ(fake.count("StopDrag"), 0u);
+}
+
+// Codex on #11: a StartDrag() whose answer was lost may or may not have run; sent once,
+// and the next request judges the arm afresh (in drag now, so a second StartDrag() is refused).
+TEST_F(DashboardTest, ADragWithoutAnAnswerIsNoAnswerAndNotSentAgain)
+{
+  ASSERT_TRUE(bring_up());
+  fake.knobs.swallow_drag = true;
+  EXPECT_EQ(ask(RequestKind::kStartDrag).result, RequestResult::kNoAnswer);
+  EXPECT_EQ(fake.count("StartDrag"), 1u);
+  fake.knobs.swallow_drag = false;
+  EXPECT_EQ(ask(RequestKind::kStartDrag).result, RequestResult::kWrongState);
+  EXPECT_EQ(fake.count("StartDrag"), 1u);
+}
+
+TEST_F(DashboardTest, ADragTakenButNotSeenIsNotReached)
+{
+  ASSERT_TRUE(bring_up());
+  fake.knobs.drag_does_nothing = true;
+  EXPECT_EQ(ask(RequestKind::kStartDrag).result, RequestResult::kNotReached);
 }
 
 TEST_F(DashboardTest, EnablesOnlyFromDisabled)
@@ -409,10 +585,11 @@ TEST_F(DashboardTest, AFailedProbeIsTriedAgainByTheNextRequest)
   arm = make_arm();
   ASSERT_EQ(arm->on_configure(state), CallbackReturn::SUCCESS);
   ASSERT_EQ(arm->on_error(state), CallbackReturn::SUCCESS);  // closes the shared port
-  fake.knobs.not_tcp_mode = true;
-  EXPECT_EQ(arm->on_configure(state), CallbackReturn::FAILURE);  // RobotMode() refused
+  // Not "Not Tcp" (which configures, Codex on #11): a probe that says nothing of the mode.
+  fake.knobs.robot_mode_garbled = true;
+  EXPECT_EQ(arm->on_configure(state), CallbackReturn::FAILURE);  // RobotMode() unreadable
   EXPECT_EQ(ask(RequestKind::kReadInput, 1).result, RequestResult::kPortUnusable);
-  fake.knobs.not_tcp_mode = false;
+  fake.knobs.robot_mode_garbled = false;
   EXPECT_EQ(ask(RequestKind::kReadInput, 1).result, RequestResult::kDone);
 }
 
@@ -594,7 +771,9 @@ TEST_F(DashboardTest, TheArmComponentAloneStillSendsNoneOfAPersonsActs)
   ASSERT_EQ(arm->on_activate(state), CallbackReturn::SUCCESS);
   ASSERT_EQ(arm->on_deactivate(state), CallbackReturn::SUCCESS);
   ASSERT_EQ(arm->on_cleanup(state), CallbackReturn::SUCCESS);
-  for (const char * never : {"EnableRobot", "DisableRobot", "ClearError"}) {
+  for (const char * never :
+    {"EnableRobot", "DisableRobot", "ClearError", "RequestControl", "StartDrag", "StopDrag"})
+  {
     EXPECT_EQ(fake.count(never), 0u) << never;
   }
 }

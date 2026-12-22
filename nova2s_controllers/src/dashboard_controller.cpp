@@ -76,7 +76,7 @@ std::string meaning_of(std::uint8_t code)
     case DashboardResult::ARM_SERVOING: return "the arm hardware is active (servoing); deactivate it first (a read goes through only while the arm is at rest with nothing of its own queued)";
     case DashboardResult::PORT_UNUSABLE: return "the command port could not be opened; the next request tries again";
     case DashboardResult::NO_FEEDBACK: return "no fresh 30004 packet";
-    case DashboardResult::WRONG_STATE: return "not in the state this changes (enable from DISABLED, disable from ENABLE, clear in an alarm)";
+    case DashboardResult::WRONG_STATE: return "not in the state this changes (enable from DISABLED, disable from ENABLE, clear in an alarm, request_control from POWER_OFF or DISABLED, start_drag from ENABLE, stop_drag from BACKDRIVE)";
     case DashboardResult::MOVING: return "the arm is moving";
     case DashboardResult::ALARM: return "the controller is in an alarm; clear it first";
     case DashboardResult::CONTROLLER_REFUSED: return "the controller refused it (error_id)";
@@ -169,6 +169,12 @@ CallbackReturn DashboardController::on_configure(const rclcpp_lifecycle::State &
     "~/disable", power(Kind::kDisable), qos, services_group_);
   clear_error_ = node->create_service<nova2s_msgs::srv::Power>(
     "~/clear_error", power(Kind::kClearError), qos, services_group_);
+  request_control_ = node->create_service<nova2s_msgs::srv::Power>(
+    "~/request_control", power(Kind::kRequestControl), qos, services_group_);
+  start_drag_ = node->create_service<nova2s_msgs::srv::Power>(
+    "~/start_drag", power(Kind::kStartDrag), qos, services_group_);
+  stop_drag_ = node->create_service<nova2s_msgs::srv::Power>(
+    "~/stop_drag", power(Kind::kStopDrag), qos, services_group_);
   set_output_ = node->create_service<nova2s_msgs::srv::SetOutput>(
     "~/set_output",
     [this](const std::shared_ptr<nova2s_msgs::srv::SetOutput::Request> request,

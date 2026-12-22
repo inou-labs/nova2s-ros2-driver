@@ -35,6 +35,19 @@ public:
     std::atomic<int> stop_error_id{0};          // refuse Stop() with this ErrorID (the queue runs on)
     std::atomic<bool> feedback_paused{false};   // stop sending packets (connection stays open)
     std::atomic<bool> not_tcp_mode{false};      // answer every sentence "Control Mode Is Not Tcp"
+                                                // but RequestControl(), which ends it
+    std::atomic<int> request_control_error_id{0};    // refuse RequestControl() with this
+    std::atomic<bool> request_control_does_nothing{false};  // answer it, stay out of TCP mode
+    std::atomic<bool> swallow_request_control{false};  // run RequestControl() but never answer
+    std::atomic<bool> robot_mode_garbled{false};  // answer RobotMode() with a sentence of no meaning
+    std::atomic<bool> robot_mode_empty{false};    // answer RobotMode() with no mode in the braces
+    // Out of TCP mode, say a longer sentence that begins "Control Mode Is Not Tcp", in two writes.
+    std::atomic<bool> not_tcp_said_in_two{false};
+    // Run RequestControl(), then answer with a sentence that mentions "occupied" but is not the refusal.
+    std::atomic<bool> request_control_says_occupied_after{false};
+    std::atomic<int> drag_error_id{0};          // refuse StartDrag()/StopDrag() with this
+    std::atomic<bool> drag_does_nothing{false}; // answer them, change nothing
+    std::atomic<bool> swallow_drag{false};      // run StartDrag()/StopDrag() but never answer
     std::atomic<int> robot_type{162};
     std::atomic<int> feedback_lag_ms{0};        // report the joints as they were this long ago
     std::atomic<int> safety_state{0xff};        // offset 1420, active-low bits
@@ -118,6 +131,7 @@ private:
   bool enabled_ = true;
   std::chrono::steady_clock::time_point enabled_changes_at_{};
   bool enabled_next_ = true;
+  bool dragging_ = false;  // BACKDRIVE while enabled
   std::chrono::steady_clock::time_point silent_from_ = std::chrono::steady_clock::time_point::max();
   std::array<bool, 17> outputs_{};  // 1-based
   std::array<bool, 17> inputs_{};

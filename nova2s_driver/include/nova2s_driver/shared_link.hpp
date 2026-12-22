@@ -68,10 +68,12 @@ std::shared_ptr<SharedLink> shared_link_for(const std::string & host, std::uint1
 // nothing) to learn that this is the controller's one client in TCP/IP control mode.
 // A link that is closed, or poisoned by a reply that never came, is opened anew (a new
 // connection carries no late reply), as the UR driver's dashboard client reconnects. Never
-// while the arm is servoing. False with `why` otherwise.
+// while the arm is servoing. False with `why` otherwise, and `not_tcp` (when given) true only
+// when the probe was refused with "Control Mode Is Not Tcp" — the one failure that says the
+// controller is out of TCP/IP mode rather than slow, gone or saying something else.
 bool open_shared_link(
   SharedLink & shared, const std::string & host, std::uint16_t port, int timeout_ms,
-  std::string * why);
+  std::string * why, bool * not_tcp = nullptr);
 
 }  // namespace nova2s_driver
 

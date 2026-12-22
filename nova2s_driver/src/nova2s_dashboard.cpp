@@ -21,6 +21,8 @@ namespace
 constexpr double kNan = std::numeric_limits<double>::quiet_NaN();
 constexpr std::uint64_t kDisabled = static_cast<std::uint64_t>(RobotMode::kDisabled);
 constexpr std::uint64_t kEnabled = static_cast<std::uint64_t>(RobotMode::kEnable);
+constexpr std::uint64_t kBackdrive = static_cast<std::uint64_t>(RobotMode::kBackdrive);
+constexpr std::uint64_t kPoweredOff = static_cast<std::uint64_t>(RobotMode::kPowerOff);
 constexpr std::uint64_t kInError = static_cast<std::uint64_t>(RobotMode::kError);
 
 bool whole(double v) {return std::isfinite(v) && std::floor(v) == v;}
@@ -36,7 +38,7 @@ constexpr double kLargestSeq = 9007199254740991.0;  // 2^53 - 1
 int kind_of(double v)
 {
   if (!whole(v) || v < static_cast<double>(RequestKind::kEnable) ||
-    v > static_cast<double>(RequestKind::kReadInput))
+    v > static_cast<double>(RequestKind::kStopDrag))
   {
     return 0;
   }
@@ -191,12 +193,21 @@ CallbackReturn Nova2sDashboard::on_configure(const rclcpp_lifecycle::State &)
   }
   link_ = shared_link_for(config_.robot_ip, config_.dashboard_port);
   bool opened;
+  bool not_tcp = false;
   {
     std::lock_guard<std::mutex> lock(link_->mutex);
     opened = open_shared_link(
-      *link_, config_.robot_ip, config_.dashboard_port, config_.connect_timeout_ms, &why);
+      *link_, config_.robot_ip, config_.dashboard_port, config_.connect_timeout_ms, &why,
+      &not_tcp);
   }
-  if (!opened) {
+  // OUT OF TCP/IP MODE IS NOT A FAILURE HERE (2026-12-22, Codex on #11): ~/request_control is
+  // how it is left, and it runs only on a configured dashboard. Every other request opens the
+  // link again and says why it cannot.
+  if (!opened && not_tcp) {
+    RCLCPP_WARN(
+      logger_, "Command port %u: the controller is not in TCP/IP control mode; "
+      "~/request_control asks for it", config_.dashboard_port);
+  } else if (!opened) {
     RCLCPP_ERROR(logger_, "Command port %u: %s", config_.dashboard_port, why.c_str());
     link_.reset();
     feedback_.stop();
@@ -596,6 +607,7 @@ Nova2sDashboard::Outcome Nova2sDashboard::run(const Request & request)
     }
     return io(request, kind, *lent);
   }
+  if (kind == RequestKind::kRequestControl) {return request_control();}
   // After a reply that never came the old connection is not used again: a new one carries no
   // late reply. Whether the sentence ran is told by the state read from 30004.
   std::string why;
@@ -614,6 +626,10 @@ Nova2sDashboard::Outcome Nova2sDashboard::run(const Request & request)
     case RequestKind::kClearError:
       out = clear_error(lock);
       break;
+    case RequestKind::kStartDrag:
+    case RequestKind::kStopDrag:
+      out = drag(kind == RequestKind::kStartDrag);
+      break;
     default:
       out = io(request, kind, config_.reply_timeout_ms);
       break;
@@ -625,16 +641,33 @@ Nova2sDashboard::Outcome Nova2sDashboard::power(
   RequestKind kind, std::unique_lock<std::mutex> &)
 {
   const bool enable = kind == RequestKind::kEnable;
+  return change_mode(
+    enable ? "EnableRobot()" : "DisableRobot()", enable ? kDisabled : kEnabled,
+    enable ? kEnabled : kDisabled, enable, true);
+}
+
+Nova2sDashboard::Outcome Nova2sDashboard::drag(bool start)
+{
+  // Into drag from ENABLE at rest; out of it from BACKDRIVE, held or not (a person may still
+  // have a hand on it: StopDrag() is what lets go of it). Both stay enabled.
+  return change_mode(
+    start ? "StartDrag()" : "StopDrag()", start ? kEnabled : kBackdrive,
+    start ? kBackdrive : kEnabled, true, start);
+}
+
+Nova2sDashboard::Outcome Nova2sDashboard::change_mode(
+  const std::string & sentence, std::uint64_t from, std::uint64_t wanted, bool enabled,
+  bool need_rest)
+{
   auto s = fresh_sample();
   if (!s) {return {RequestResult::kNoFeedback, kNan, 0};}
   const Feedback & f = s->feedback;
   if (in_alarm(f) || f.collision_state != 0) {return {RequestResult::kAlarm, kNan, 0};}
-  if (f.robot_mode != (enable ? kDisabled : kEnabled)) {
+  if (f.robot_mode != from) {
     return {RequestResult::kWrongState, static_cast<double>(f.robot_mode), 0};
   }
-  if (!at_rest(f)) {return {RequestResult::kMoving, kNan, 0};}
+  if (need_rest && !at_rest(f)) {return {RequestResult::kMoving, kNan, 0};}
 
-  const std::string sentence = enable ? "EnableRobot()" : "DisableRobot()";
   RCLCPP_WARN(logger_, "Sending %s, as asked", sentence.c_str());
   // Right before it goes out, after the log (Codex, on #2 to #4 together, round 12).
   if (!still_fresh(*s)) {return {RequestResult::kNoFeedback, kNan, 0};}
@@ -651,7 +684,6 @@ Nova2sDashboard::Outcome Nova2sDashboard::power(
     return {RequestResult::kControllerRefused, kNan, r.reply.error_id};
   }
   // Said by a packet that came after the reply, never by the reply.
-  const std::uint64_t wanted = enable ? kEnabled : kDisabled;
   const auto deadline = Clock::now() + std::chrono::milliseconds(config_.power_timeout_ms);
   auto last = Clock::now();
   double seen = kNan;
@@ -669,14 +701,139 @@ Nova2sDashboard::Outcome Nova2sDashboard::power(
     seen = static_cast<double>(p->feedback.robot_mode);
     // The mode, and the rest of the same packet agreeing with it: enabled (or not) and no
     // alarm (Codex, on #2 to #4 together, round 10).
-    const Feedback & f = p->feedback;
-    const bool agrees = (f.enable_status != 0) == enable && f.error_status == 0 &&
-      f.collision_state == 0;
-    if (f.robot_mode == wanted && agrees) {return {RequestResult::kDone, seen, 0};}
+    const Feedback & g = p->feedback;
+    const bool agrees = (g.enable_status != 0) == enabled && g.error_status == 0 &&
+      g.collision_state == 0;
+    if (g.robot_mode == wanted && agrees) {return {RequestResult::kDone, seen, 0};}
   }
   // Said as a failure and nothing more (2026-12-16, user decision: minimal first; a lockout
   // until a person confirms is for later, design doc 4 (g)).
   return {RequestResult::kNotReached, seen, 0};
+}
+
+Nova2sDashboard::Outcome Nova2sDashboard::request_control()
+{
+  // Outside TCP/IP mode the controller answers every other sentence "Control Mode Is Not
+  // Tcp", the probe RobotMode() of open_shared_link included, so this one runs on a
+  // connection of its own making. Evidence of the mode is a RobotMode() answered afterwards,
+  // on a new connection (open_shared_link's probe), never RequestControl()'s own reply.
+  //
+  // ONE DEADLINE FOR ALL OF IT (Codex on #11): two connections with their probes and two
+  // power_timeout_ms (the answer, and what is left for the probe after it). The controller's
+  // answer_timeout_s is set above this (nova2s_controllers/README.md). Each step gets what is
+  // left; nothing is sent once too little is.
+  const auto deadline = Clock::now() +
+    std::chrono::milliseconds(2 * config_.connect_timeout_ms + 2 * config_.power_timeout_ms);
+  auto left_ms = [&deadline](int at_most) {
+      const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+        deadline - Clock::now()).count();
+      return static_cast<int>(std::max<long long>(0, std::min<long long>(at_most, left)));
+    };
+  auto judge = [this](const Feedback & f) -> std::optional<Outcome> {
+      if (in_alarm(f) || f.collision_state != 0) {return Outcome{RequestResult::kAlarm, kNan, 0};}
+      if (f.robot_mode != kPoweredOff && f.robot_mode != kDisabled) {
+        return Outcome{RequestResult::kWrongState, static_cast<double>(f.robot_mode), 0};
+      }
+      // AT REST, as for any other request that changes the controller (Codex on #11).
+      if (!at_rest(f)) {return Outcome{RequestResult::kMoving, static_cast<double>(f.robot_mode), 0};}
+      return std::nullopt;
+    };
+  auto s = fresh_sample();
+  if (!s) {return {RequestResult::kNoFeedback, kNan, 0};}
+  const Feedback & f = s->feedback;
+  if (auto no = judge(f)) {return *no;}
+  // Done, with the RobotMode of a packet after the answering probe (DashboardResult.msg), or
+  // NaN when none came in time (Codex on #11, round 2).
+  auto mode_after_the_probe = [&]() -> Outcome {
+      auto after = fresh_sample();
+      return {RequestResult::kDone,
+        after ? static_cast<double>(after->feedback.robot_mode) : kNan, 0};
+    };
+  std::string why;
+  bool not_tcp = false;
+  // Already in TCP/IP mode: the probe is answered, and nothing is sent. A connection opened
+  // earlier says nothing of the mode now (the pendant may have taken it since): a new one is
+  // opened, and its probe asked (the arm is not servoing here: run() checked, holding the mutex).
+  link_->link.close();
+  if (open_shared_link(
+      *link_, config_.robot_ip, config_.dashboard_port, left_ms(config_.connect_timeout_ms),
+      &why, &not_tcp))
+  {
+    RCLCPP_INFO(logger_, "Already in TCP/IP mode; RequestControl() not sent");
+    return mode_after_the_probe();
+  }
+  // ONLY ON THE CONTROLLER'S OWN WORD that it is out of TCP/IP mode (Codex on #11): a probe
+  // that timed out, was cut off or said something else may be a controller already in it.
+  if (!not_tcp) {
+    RCLCPP_ERROR(
+      logger_, "RequestControl() not sent: the probe did not say the mode is not TCP: %s",
+      why.c_str());
+    return {RequestResult::kPortUnusable, kNan, 0};
+  }
+  // Our probe's connection just closed: the controller may still hold it and refuse this one
+  // as "occupied" (nothing it is sent on it runs). That refusal alone is waited out, as
+  // open_shared_link does, within the deadline; nothing else is retried.
+  const int answer_ms = config_.power_timeout_ms;
+  DashboardLink::Result r;
+  bool sent = false;
+  // Said before the last look at the arm, so nothing slow stands between that look and the
+  // sentence (Codex on #11, round 2).
+  RCLCPP_WARN(logger_, "Sending RequestControl(), as asked (the pendant gives up control)");
+  while (true) {
+    if (!link_->link.connect(
+        config_.robot_ip, config_.dashboard_port, left_ms(config_.connect_timeout_ms), &why))
+    {
+      RCLCPP_ERROR(logger_, "Command port %u: %s", config_.dashboard_port, why.c_str());
+      return {RequestResult::kPortUnusable, kNan, 0};
+    }
+    // Judged again on a packet newer than the probe and the new connection.
+    s = fresh_sample();
+    if (!s) {
+      link_->link.close();
+      return {RequestResult::kNoFeedback, kNan, 0};
+    }
+    if (auto no = judge(s->feedback)) {
+      link_->link.close();
+      return *no;
+    }
+    // Enough time left for the whole answer and the probe after it, or nothing goes out.
+    if (left_ms(answer_ms + config_.connect_timeout_ms) < answer_ms + config_.connect_timeout_ms ||
+      !still_fresh(*s))
+    {
+      link_->link.close();
+      RCLCPP_ERROR(
+        logger_, "RequestControl() not sent%s: too little of its time is left",
+        sent ? " again after \"occupied\"" : "");
+      return {RequestResult::kCancelled, kNan, 0};
+    }
+    sent = true;
+    r = link_->link.call("RequestControl()", answer_ms);
+    link_->link.close();  // its reply, answered or not, is not read again
+    // Only the whole refusal of the connection, on which nothing ran, is tried again; any
+    // other sentence may follow a RequestControl() that ran (Codex on #11, round 2).
+    const bool occupied = r.outcome != DashboardLink::Outcome::kAnswered && says_occupied(r.said);
+    if (!occupied) {break;}
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
+  if (r.outcome != DashboardLink::Outcome::kAnswered) {
+    RCLCPP_ERROR(
+      logger_, "RequestControl(): %s (the controller said \"%s\"); it may or may not have run",
+      outcome_name(r.outcome).c_str(), r.said.c_str());
+    return {RequestResult::kNoAnswer, kNan, 0};
+  }
+  if (r.reply.error_id != 0) {
+    RCLCPP_ERROR(
+      logger_, "RequestControl() refused: %s", explain_error_id(r.reply.error_id).c_str());
+    return {RequestResult::kControllerRefused, kNan, r.reply.error_id};
+  }
+  if (!open_shared_link(
+      *link_, config_.robot_ip, config_.dashboard_port,
+      std::max(1, left_ms(config_.connect_timeout_ms)), &why))
+  {
+    RCLCPP_ERROR(logger_, "RequestControl() taken, but TCP/IP mode is not seen: %s", why.c_str());
+    return {RequestResult::kNotReached, kNan, 0};
+  }
+  return mode_after_the_probe();
 }
 
 Nova2sDashboard::Watch Nova2sDashboard::watch_at_rest(

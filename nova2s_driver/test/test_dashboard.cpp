@@ -88,7 +88,7 @@ TEST(Reply, ExplainsTheTwoSentencesItKnows)
   EXPECT_NE(
     explain_refusal("Connection refused, IP:Port has been occupied\t").find("ONE client"),
     std::string::npos);
-  EXPECT_NE(explain_refusal("Control Mode Is Not Tcp").find("RequestControl"), std::string::npos);
+  EXPECT_NE(explain_refusal("Control Mode Is Not Tcp").find("request_control"), std::string::npos);
   EXPECT_NE(explain_refusal("occupied, maybe").find("no reading"), std::string::npos);
   EXPECT_NE(explain_error_id(-10000).find("V4.5.0"), std::string::npos);
 }

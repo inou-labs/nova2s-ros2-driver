@@ -35,8 +35,8 @@
 // arm is servoing, except a read (DI, GetDO, GetErrorID) that the at-rest rule lets through
 // (lend_for_read, design 4 (g2)). The same thread reads GetErrorID() by itself, once an alarm is
 // seen (at most once a second while it is not known) and right after a ClearError() it sent.
-// EnableRobot(), DisableRobot() and ClearError() are sent ONLY here, ONLY when asked;
-// RequestControl() is never sent by anything. Nothing is ever re-sent.
+// EnableRobot(), DisableRobot(), ClearError(), RequestControl(), StartDrag() and StopDrag() are
+// sent ONLY here, ONLY when asked. Nothing is ever re-sent.
 #ifndef NOVA2S_DRIVER__NOVA2S_DASHBOARD_HPP_
 #define NOVA2S_DRIVER__NOVA2S_DASHBOARD_HPP_
 
@@ -71,6 +71,12 @@ enum class RequestKind : int
   kSetOutput = 4,     // DOInstant(t,v), at rest, then GetDO(t) read back
   kReadOutput = 5,    // GetDO(t)
   kReadInput = 6,     // DI(t)
+  // The control mode and drag (2026-12-22, user decision: RequestControl() may be sent).
+  kRequestControl = 7,  // RequestControl(), from POWER_OFF or DISABLED; said done when a
+                        // RobotMode() on a new connection is answered (TCP/IP mode)
+  kStartDrag = 8,       // StartDrag(), from ENABLE, at rest; done when BACKDRIVE (6) is seen
+  kStopDrag = 9,        // StopDrag(), from BACKDRIVE (not at rest: a person may hold it);
+                        // done when ENABLE (5) is seen
 };
 
 enum class RequestResult : int
@@ -177,6 +183,12 @@ private:
   void worker_loop();
   Outcome run(const Request & request);
   Outcome power(RequestKind kind, std::unique_lock<std::mutex> & lock);
+  Outcome drag(bool start);
+  Outcome request_control();
+  // Sends `sentence` (from `from`, at rest when `need_rest`) and watches 30004 for `wanted`
+  // with enable_status `enabled`, within power_timeout_ms.
+  Outcome change_mode(const std::string & sentence, std::uint64_t from, std::uint64_t wanted,
+    bool enabled, bool need_rest);
   Outcome clear_error(std::unique_lock<std::mutex> & lock);
   // Watches 30004 from `since` for `window_ms`, stopping the arm at the first motion. Every
   // gap longer than stale_after_ms ends it as not seen.

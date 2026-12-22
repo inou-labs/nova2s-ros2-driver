@@ -21,7 +21,7 @@
 | 名前 | 意味 |
 |---|---|
 | `dashboard` | ダッシュボードのハードウェアの名前（`<ros2_control name>`）。GPIO の接頭辞 |
-| `answer_timeout_s` | 1つの要求の答えを待つ時間。(0, 60]。ハードウェアの `power_timeout_ms` の2倍に余裕を足した値にする（応答と見張り） |
+| `answer_timeout_s` | 1つの要求の答えを待つ時間。(0, 60]。ハードウェアの `power_timeout_ms` の2倍に余裕を足した値にする（応答と見張り）。`~/request_control` を使うなら、`connect_timeout_ms` の2倍と `power_timeout_ms` の2倍の和に余裕を足した値以上（2つの接続と探り・応答・後の探り。ハードウェアはこの和を締め切りにし、残りが足りなければ送らない） |
 | `safety_state_rate_hz` | `~/safety_state` を出す頻度。(0, 100] |
 
 ## サービス
@@ -33,6 +33,9 @@
 | `~/enable` | `Power` | `EnableRobot()`。DISABLED（4）からだけ。アラームなし・静止のとき |
 | `~/disable` | `Power` | `DisableRobot()`。ENABLE（5）からだけ。アラームなし・静止のとき |
 | `~/clear_error` | `Power` | `ClearError()`。アラーム中・静止のときだけ。有効化はしない |
+| `~/request_control` | `Power` | `RequestControl()`。POWER_OFF（3）か DISABLED（4）からだけ。新しい接続の `RobotMode()` が答えたら済み |
+| `~/start_drag` | `Power` | `StartDrag()`。ENABLE（5）・静止から。BACKDRIVE（6）を読んだら済み |
+| `~/stop_drag` | `Power` | `StopDrag()`。BACKDRIVE（6）から。ENABLE（5）を読んだら済み |
 | `~/set_output` | `SetOutput` | デジタル出力を設定し、読み戻す。腕が静止のとき |
 | `~/read_output` | `ReadSignal` | デジタル出力を読む（`value` が 0 か 1） |
 | `~/read_input` | `ReadSignal` | デジタル入力を読む（`value` が 0 か 1） |

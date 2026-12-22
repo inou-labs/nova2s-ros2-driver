@@ -205,6 +205,12 @@ void FakeNova2s::serve_dashboard(int fd)
       if (delay_ms > 0) {
         std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
       }
+      if (knobs.not_tcp_said_in_two && text == "Control Mode Is Not Tcp") {
+        send_text(fd, text);
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        send_text(fd, ", operation prohibited");
+        continue;
+      }
       send_text(fd, text);
     }
   }
@@ -216,7 +222,32 @@ std::string FakeNova2s::answer(const std::string & sentence, bool * reply)
 {
   std::lock_guard<std::mutex> lock(mutex_);
   sentences_.push_back(sentence);
+  if (sentence == "RequestControl()") {
+    if (knobs.request_control_error_id != 0) {
+      return std::to_string(knobs.request_control_error_id.load()) + ",{},RequestControl();";
+    }
+    if (!knobs.request_control_does_nothing) {knobs.not_tcp_mode = false;}
+    if (knobs.swallow_request_control) {
+      *reply = false;
+      return "";
+    }
+    if (knobs.request_control_says_occupied_after) {return "Mode change: port occupied by TCP";}
+    return "0,{},RequestControl();";
+  }
+  if (sentence == "RobotMode()" && knobs.robot_mode_garbled) {return "Something Else Entirely";}
   if (knobs.not_tcp_mode) {return "Control Mode Is Not Tcp";}
+  if (sentence == "RobotMode()" && knobs.robot_mode_empty) {return "0,{},RobotMode();";}
+  if (sentence == "StartDrag()" || sentence == "StopDrag()") {
+    if (knobs.drag_error_id != 0) {
+      return std::to_string(knobs.drag_error_id.load()) + ",{}," + sentence + ";";
+    }
+    if (!knobs.drag_does_nothing) {dragging_ = sentence == "StartDrag()";}
+    if (knobs.swallow_drag) {
+      *reply = false;
+      return "";
+    }
+    return "0,{}," + sentence + ";";
+  }
   if (sentence == "RobotMode()") {
     std::uint64_t mode = mode_now();
     return "0,{" + std::to_string(mode) + "},RobotMode();";
@@ -236,6 +267,7 @@ std::string FakeNova2s::answer(const std::string & sentence, bool * reply)
       return std::to_string(knobs.power_error_id.load()) + ",{}," + sentence + ";";
     }
     enabled_next_ = on;
+    dragging_ = false;
     enabled_changes_at_ = std::chrono::steady_clock::now() +
       std::chrono::milliseconds(knobs.mode_change_delay_ms.load());
     if (knobs.mode_change_delay_ms == 0) {enabled_ = on;}
@@ -404,6 +436,7 @@ std::uint64_t FakeNova2s::mode_now() const
   if (forced_mode_) {return forced_mode_;}
   if (alarm_) {return 9;}
   if (!enabled_) {return 4;}
+  if (dragging_) {return 6;}
   return (segment_active_ || !queue_.empty()) ? 7 : 5;
 }
 
