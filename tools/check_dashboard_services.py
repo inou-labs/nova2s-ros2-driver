@@ -105,7 +105,7 @@ def main():
             # The fake's tool and load (FakeNova2s::Tool's defaults), as the packet said them.
             got = (s.tool_known, s.tool_index, list(s.tool_position_mm), list(s.tool_rotation_deg),
                    s.payload_mass_kg, list(s.payload_cog_mm))
-            want = (True, 1, [1.5, -2.25, 120.0], [0.0, 0.0, 90.0], 0.75, [0.0, 0.0, 35.0])
+            want = (True, 1, [1.5, -2.25, 120.0], [10.5, -20.25, 90.0], 0.75, [4.5, -5.25, 35.0])
             ok = got == want
             print(f"{'ok  ' if ok else 'FAIL'} tool and load in safety_state: {got}")
             if not ok:

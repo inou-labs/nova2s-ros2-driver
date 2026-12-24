@@ -88,15 +88,16 @@ public:
   void set_error_id_reply(const std::string & inner);
   bool output(int terminal) const;
   // The tool and the load the packets say (Tool, Tool[6], Load, CenterX/Y/Z), as set at a
-  // pendant. Defaults: tool 1 at (1.5, -2.25, 120) mm, rotated (0, 0, 90) deg; 0.75 kg at
-  // (0, 0, 35) mm. A NaN in any of them is sent as it is.
+  // pendant. Defaults: tool 1 at (1.5, -2.25, 120) mm, rotated (10.5, -20.25, 90) deg;
+  // 0.75 kg at (4.5, -5.25, 35) mm (every part different, so a swap shows). A NaN in any of
+  // them is sent as it is.
   struct Tool
   {
     std::int8_t index = 1;
     std::array<double, 3> position_mm{1.5, -2.25, 120.0};
-    std::array<double, 3> rotation_deg{0.0, 0.0, 90.0};
+    std::array<double, 3> rotation_deg{10.5, -20.25, 90.0};
     double payload_mass_kg = 0.75;
-    std::array<double, 3> payload_cog_mm{0.0, 0.0, 35.0};
+    std::array<double, 3> payload_cog_mm{4.5, -5.25, 35.0};
   };
   void set_tool(const Tool & tool);
 

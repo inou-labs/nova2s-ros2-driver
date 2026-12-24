@@ -258,9 +258,9 @@ TEST_F(DashboardTest, SaysTheToolAndTheLoadFromThePacket)
   FakeNova2s::Tool tool;
   tool.index = 2;
   tool.position_mm = {1.5, -2.25, 120.0};
-  tool.rotation_deg = {0.0, 0.0, 90.0};
+  tool.rotation_deg = {10.5, -20.25, 90.0};
   tool.payload_mass_kg = 0.75;
-  tool.payload_cog_mm = {0.0, 0.0, 35.0};
+  tool.payload_cog_mm = {4.5, -5.25, 35.0};
   fake.set_tool(tool);
   ASSERT_TRUE(bring_up());
   std::this_thread::sleep_for(50ms);
@@ -269,12 +269,12 @@ TEST_F(DashboardTest, SaysTheToolAndTheLoadFromThePacket)
   EXPECT_EQ(state_of("tool_x_mm"), 1.5);
   EXPECT_EQ(state_of("tool_y_mm"), -2.25);
   EXPECT_EQ(state_of("tool_z_mm"), 120.0);
-  EXPECT_EQ(state_of("tool_rx_deg"), 0.0);
-  EXPECT_EQ(state_of("tool_ry_deg"), 0.0);
+  EXPECT_EQ(state_of("tool_rx_deg"), 10.5);
+  EXPECT_EQ(state_of("tool_ry_deg"), -20.25);
   EXPECT_EQ(state_of("tool_rz_deg"), 90.0);
   EXPECT_EQ(state_of("payload_mass_kg"), 0.75);
-  EXPECT_EQ(state_of("payload_cog_x_mm"), 0.0);
-  EXPECT_EQ(state_of("payload_cog_y_mm"), 0.0);
+  EXPECT_EQ(state_of("payload_cog_x_mm"), 4.5);
+  EXPECT_EQ(state_of("payload_cog_y_mm"), -5.25);
   EXPECT_EQ(state_of("payload_cog_z_mm"), 35.0);
 }
 
