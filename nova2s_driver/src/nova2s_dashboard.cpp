@@ -129,12 +129,19 @@ CallbackReturn Nova2sDashboard::on_init(const hardware_interface::HardwareInfo &
     return CallbackReturn::ERROR;
   }
   config_ = *parsed;
+  forget_the_feedback();
+  value_state_ = kNan;
+  return CallbackReturn::SUCCESS;
+}
+
+void Nova2sDashboard::forget_the_feedback()
+{
   robot_mode_ = enable_status_ = running_status_ = error_status_ = kNan;
   collision_state_ = safety_state_ = feedback_age_ms_ = kNan;
-  value_state_ = kNan;
+  alarm_ids_known_state_ = 0.0;
+  alarm_id_count_state_ = 0.0;
   alarm_id_states_.fill(kNan);
   tool_states_.fill(kNan);
-  return CallbackReturn::SUCCESS;
 }
 
 std::vector<hardware_interface::StateInterface> Nova2sDashboard::export_state_interfaces()
@@ -285,6 +292,11 @@ CallbackReturn Nova2sDashboard::on_error(const rclcpp_lifecycle::State &)
   end_worker();
   feedback_.stop();
   link_.reset();
+  // The controller manager may leave the dashboard's controller active on an unconfigured
+  // hardware, reading these as they are (as it does the arm's, Nova2sSystem::forget_the_state):
+  // the last packet's state must not read as a present one.
+  forget_the_feedback();
+  RCLCPP_ERROR(logger_, "Dashboard in error. Configure it again to use it.");
   return CallbackReturn::SUCCESS;
 }
 
@@ -305,7 +317,21 @@ return_type Nova2sDashboard::read(const rclcpp::Time &, const rclcpp::Duration &
   auto sample = feedback_.latest();
   const double age_ms = sample ?
     std::chrono::duration<double, std::milli>(Clock::now() - sample->received_at).count() : kNan;
-  if (sample && age_ms <= config_.stale_after_ms) {
+  // The stream is lost, closed or silent: no request can be judged and the state is not known.
+  // ERROR, so ros2_control takes the component to unconfigured, and configuring it again opens
+  // a new stream (2026-12-24, nova2s reconnect contract). The connection this component holds is
+  // never reopened here.
+  if (!sample || age_ms > config_.idle_stale_after_ms) {
+    RCLCPP_ERROR(
+      logger_, "%s", sample ?
+      ("The newest feedback packet is " + std::to_string(static_cast<int>(age_ms)) +
+      " ms old (idle_stale_after_ms " + std::to_string(config_.idle_stale_after_ms) + ")" +
+      (feedback_.connected() ? std::string() : ": " + feedback_.last_problem())).c_str() :
+      "No feedback packet has arrived");
+    forget_the_feedback();
+    return return_type::ERROR;
+  }
+  if (age_ms <= config_.stale_after_ms) {
     const Feedback & f = sample->feedback;
     robot_mode_ = static_cast<double>(f.robot_mode);
     enable_status_ = f.enable_status;

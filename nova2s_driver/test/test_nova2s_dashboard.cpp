@@ -904,6 +904,22 @@ TEST(DashboardConfig, HasNoDefaultForTheTerminalCounts)
   EXPECT_NE(why.find("outputs"), std::string::npos) << why;
 }
 
+TEST(DashboardConfig, IdleStaleAfterMsIsFiveHundredWhenLeftOutAndNeverBelowStaleAfterMs)
+{
+  auto params = dashboard_params(29999, 30004);
+  std::string why;
+  auto c = parse_dashboard_config(dashboard_description(params), &why);
+  ASSERT_TRUE(c) << why;
+  EXPECT_EQ(c->idle_stale_after_ms, 500);
+  params["idle_stale_after_ms"] = "300";
+  c = parse_dashboard_config(dashboard_description(params), &why);
+  ASSERT_TRUE(c) << why;
+  EXPECT_EQ(c->idle_stale_after_ms, 300);
+  params["idle_stale_after_ms"] = "40";
+  EXPECT_FALSE(parse_dashboard_config(dashboard_description(params), &why));
+  EXPECT_NE(why.find("below stale_after_ms"), std::string::npos) << why;
+}
+
 // --- Reads while the arm servos: the at-rest rule (design 4 (g2)) ---
 
 TEST_F(DashboardTest, ReadsWhileTheArmServosAtRest)
@@ -1104,7 +1120,8 @@ TEST_F(DashboardTest, AnotherArmComponentsFaultDoesNotStopTheServoingArmsReads)
   auto b = make_arm({{"feedback_port", std::to_string(other_feedback.feedback_port())}});
   ASSERT_EQ(b->on_configure(state), CallbackReturn::SUCCESS);
   other_feedback.knobs.feedback_paused = true;
-  std::this_thread::sleep_for(100ms);
+  // B is inactive: its bound is idle_stale_after_ms (500 when left out), not stale_after_ms.
+  std::this_thread::sleep_for(600ms);
   rclcpp::Time time(0, 0, RCL_STEADY_TIME);
   rclcpp::Duration period(0, 8000000);
   EXPECT_EQ(b->read(time, period), return_type::ERROR);  // B's own fault

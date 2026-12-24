@@ -62,8 +62,15 @@ JTC <--read()--- [最新の読み] <-- 読みスレッド <- 1440 バイト / 8 
 - 状態として出すもの：
   - 位置：`QActual` を度からラジアンにする。
   - 速度：`QDActual` を度/秒からラジアン/秒にする。アームサーバはこれで「止まっている」を判定する。
-- 最新のパケットが `stale_after_ms`（提案値 50 ms）より古ければ、`read()` は `ERROR` を返す。読み専用でも同じ。
+- 指令している間（active で `read_only: false`）は、最新のパケットが `stale_after_ms`（提案値 50 ms）より古ければ、`read()` は `ERROR` を返す（腕を止める）。
+- 指令していない間（inactive・読み専用）は、限度を `idle_stale_after_ms`（既定 500 ms、`stale_after_ms` 以上）にする（2026-12-24 ユーザー決定 (A)「指令していない間だけ緩める」）。
+  - servo を切った腕で、普通の揺れ（52 ms）で `ERROR` になったのを見たため（12 分に 2 回）。指令していない腕はペンダントでしか動かないので、50 ms の古さで止めるものが無い。
+  - activate の判断は、読み専用なら緩い方、指令する腕は 29999 を取った後に届いたパケットを `stale_after_ms` で見る。
+  - 読みのスレッドの「遅れた読みは履歴だけ」の限度（`FeedbackReader` の held_up）は `stale_after_ms` のまま。その後の最初の時間どおりの読み（8 ms 後）で最新に戻る。
 - 30004 が切れても、作動中は自分でつなぎ直さない。パケットが古くなり、上の規則で `ERROR` になる。
+- `ERROR` の後、ros2_control はハードウェアを unconfigured にする（プロセスは生きたまま）。controller manager の
+  `set_hardware_component_state` で configure（→ inactive）すれば、新しい 30004（と、指令する腕は 29999）の接続を開き直す。
+  これが LAN を抜いた後のつなぎ直しの道筋である（2026-12-24、つなぎ直しの契約。つなぎ直しを試みるのは監督ノード）。§4 (c2)。
 
 ### (b) 送り（29999）
 
@@ -138,6 +145,25 @@ JTC はゴールがキャンセルされると、その時の**測った**位置
   - `joint_state_broadcaster` は最後の値を新しいタイムスタンプで出し続け、JTC は動いていない腕のゴールを SUCCEEDED と返した（ゴールの許容が 0 = 見ない設定のため）。
   - 凍った位置は本物の位置に見える。NaN なら、アームサーバは「ROS が数でない位置を言った」として unknown にする（確かめた）。
 
+### (c2) つなぎ直し（2026-12-24、LAN を抜いた後）
+
+- ドライバは自分ではつなぎ直さない。`ERROR` → unconfigured の後、controller manager の `set_hardware_component_state`
+  （unconfigured → inactive、さらに active）で、`on_configure` が 30004 と 29999 を開き直す。試みるのは監督ノード
+  （`inou-robot-studio-ros2` の `inou_arm_supervisor`、`reconnect_period_s` ごと）。
+- つなぎ直しで送るのは、指令する腕とダッシュボードの `on_configure` の `RobotMode()`（何も変えない問い）だけ。
+  `EnableRobot()`・`ClearError()` などは送らない（AGENTS.md §1、`test_reconnect.cpp` が確かめる）。
+- コントローラがまだ無い・黙っているとき、`on_configure` は `FAILURE` を返す。ハードウェアは unconfigured のまま残り
+  （finalized にならない）、次の試みを受ける。1回の失敗にかかる時間は、つながらなければすぐ、つながってパケットが来なければ
+  `connect_timeout_ms`（雛形 3000 ms）、29999 が答えなければさらに最大 `connect_timeout_ms`。
+- ダッシュボードも、30004 が `idle_stale_after_ms` より黙ると（切れた・LAN を抜いた）`read()` が `ERROR` を返す（2026-12-24 追加）。
+  それまでのダッシュボードは `ERROR` にならず、切れた 30004 をつなぎ直す道が無かった。`on_error` は状態のインタフェースを NaN にする
+  （controller manager がダッシュボードのコントローラを active のまま残しても、最後のパケットを今の状態として出さない）。
+- ダッシュボードの要求は、ダッシュボードのハードウェアが **active** のときだけ受ける（inactive では `write()` が呼ばれない）。
+  つなぎ直すときは、ダッシュボードを active まで戻す（activate は何も送らない）。腕は inactive まで（servo は人が入れる）。
+- 止めを見届けられなかった印（`stop_unconfirmed_`）は、configure で消える。自動のつなぎ直しの configure でも消えるので、
+  「人が腕を見た」はもう configure に結び付かない。腕を指令に戻せるのは、監督ノードの警報 `connection_lost` を人が照合し
+  （新しい読みで静止を確かめる）、servo を入れた後だけ、という監督ノードの側の決まりで代える。
+
 ### (d) ERROR にするとき
 
 `read()` か `write()` が `ERROR` を返すと、controller manager がハードウェアを止める。
@@ -148,7 +174,7 @@ JTC はゴールがキャンセルされると、その時の**測った**位置
 | ServoJ が断られた（ErrorID ≠ 0） | `Stop()`。`-10000` は「この版は ServoJ を知らない（V4.5.0 より前）」と言う |
 | 1周期の動きが上限を超える | `Stop()`（それまでに何か送っていれば） |
 | ほかの誰かがコントローラに指令した | `Stop()` |
-| 30004 が古い | `Stop()`。止まったことは見届けられない |
+| 30004 が古い（指令中は `stale_after_ms`、指令していなければ `idle_stale_after_ms`） | `Stop()`（指令中だけ）。止まったことは見届けられない |
 | controller manager が `stale_after_ms` を超えて `write()` を呼ばない（周期が止まった） | `Stop()`。古い指令は送らない（Codex の #3 のレビュー） |
 | 指令中に ENABLE・RUNNING 以外のモードになった（PAUSE、ドラッグ、点動など） | `Stop()` |
 | アラーム（`ErrorStatus`）・衝突 | **何も送らない**。腕はもう止まっていて、コントローラはアラーム中の指令を断る |
@@ -391,6 +417,8 @@ JTC はゴールがキャンセルされると、その時の**測った**位置
   ```
   アームサーバと一緒に使うときは `nova2s_with_arm_server.launch.py` に同じ引数を渡す。
 - xacro が全項目を `<hardware>` と `<joint>` の `<param>` に書き出す。ファイルに無い項目は空で書かれ、ドライバが断る。
+  - 例外は `idle_stale_after_ms`（2026-12-24）：無いか空なら 500。これを足す前の記述と xacro がそのまま起動するように。
+    `grinding_robot_description` の `nova2s.ros2_control.xacro` がこの項目を書き出すまでは、ファイルに書いても既定の 500 になる。
 - `hardware_file` が無いときは、プラグイン名が存在しない名前になる。起動ファイルも起動前に断る。
 
 ## 6. 決めたこと（2026-11-05、ユーザーがおすすめどおりと決定）
@@ -467,6 +495,9 @@ Checked by: <名前>
   
   どれも偽のコントローラでしか確かめていない。
 
+- つなぎ直し（§4 (c2)）：実機で LAN を抜いたときに 30004 が黙るのか切れるのか、差し直した後にコントローラが新しい
+  30004・29999 の接続を受けるか（古い 29999 を離す前に「occupied」と断るか）。偽のコントローラを止める・消すことでしか確かめていない。
+  `idle_stale_after_ms` 500 が、実機の指令していない間の揺れに足りるか。
 - 実機の Nova 2s での、あらゆる振る舞い。
 - 設定ファイルの値を人が確かめたかどうか。記名の欄を外したので（2026-12-17）、ドライバは `read_only: false` なら雛形の提案値のままでも指令する。
 - `QActual`／`QDActual` の軸の並び・符号・単位（度・度/秒）。

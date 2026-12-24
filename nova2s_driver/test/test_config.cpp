@@ -110,3 +110,40 @@ TEST(Config, NeedsVelocityState)
       description(commanding_params(1, 2), {1, 2, 3, 4, 5, 6}, {1, 1, 1, 1, 1, 1}, false),
       &why));
 }
+
+TEST(Config, IdleStaleAfterMsIsFiveHundredWhenLeftOutAndNeverBelowStaleAfterMs)
+{
+  std::string why;
+  auto params = commanding_params(1, 2);
+  auto c = parse_config(description(params), &why);
+  ASSERT_TRUE(c) << why;
+  EXPECT_EQ(c->stale_after_ms, 50);
+  EXPECT_EQ(c->idle_stale_after_ms, 500);
+  // Written empty, as the xacro writes a key the hardware file does not have: the same.
+  params["idle_stale_after_ms"] = "";
+  c = parse_config(description(params), &why);
+  ASSERT_TRUE(c) << why;
+  EXPECT_EQ(c->idle_stale_after_ms, 500);
+  params["idle_stale_after_ms"] = "200";
+  c = parse_config(description(params), &why);
+  ASSERT_TRUE(c) << why;
+  EXPECT_EQ(c->idle_stale_after_ms, 200);
+  params["idle_stale_after_ms"] = "50";  // equal is allowed
+  EXPECT_TRUE(parse_config(description(params), &why)) << why;
+  params["idle_stale_after_ms"] = "49";
+  EXPECT_FALSE(parse_config(description(params), &why));
+  EXPECT_NE(why.find("below stale_after_ms"), std::string::npos) << why;
+  params["idle_stale_after_ms"] = "5001";
+  EXPECT_FALSE(parse_config(description(params), &why));
+  EXPECT_NE(why.find("idle_stale_after_ms"), std::string::npos) << why;
+  params["idle_stale_after_ms"] = "FILL_IN";
+  EXPECT_FALSE(parse_config(description(params), &why));
+  // Read only reads it too.
+  ParamMap read_only{
+    {"robot_ip", "127.0.0.1"}, {"read_only", "true"}, {"stale_after_ms", "100"},
+    {"idle_stale_after_ms", "80"}, {"connect_timeout_ms", "2000"}};
+  EXPECT_FALSE(
+    parse_config(
+      description(read_only, {1, 2, 3, 4, 5, 6}, {1, 1, 1, 1, 1, 1}, true, false), &why));
+  EXPECT_NE(why.find("below stale_after_ms"), std::string::npos) << why;
+}

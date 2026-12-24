@@ -32,9 +32,16 @@ hardware:
   # timeouts chosen from ServoJ's measured reply time (bench step 3).
   read_only: true
 
-  # A packet is due every 8 ms; one older than this is not believed and the hardware goes
-  # to ERROR.
+  # A packet is due every 8 ms. While the arm is commanded (active and read_only false), one
+  # older than this is not believed: the arm is stopped and the hardware goes to ERROR.
   stale_after_ms: 50
+  # The same while nothing is commanded (inactive, or read_only), for the arm and for the
+  # dashboard: an ordinary gap in the stream (52 ms was seen, 2026-12-24) is not a fault, a
+  # stream lost (the LAN unplugged) is. Not below stale_after_ms. Optional: 500 when left out.
+  # ERROR takes the hardware to unconfigured; configuring it again (the supervisor's reconnect)
+  # opens new connections. NOTE: grinding_robot_description's nova2s.ros2_control.xacro passes
+  # only the keys it lists; until it lists this one, the default applies whatever is written here.
+  idle_stale_after_ms: 500
   connect_timeout_ms: 3000
 
   # ── Only read when read_only is false ──────────────────────────────────────────────

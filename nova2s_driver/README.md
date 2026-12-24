@@ -83,7 +83,7 @@ DobotStudio Pro、Inou Robot Studio の `nova2s` アダプタ、Dobot の ROS �
 | state | `request_value` | 電源の要求の後に 30004 で見た RobotMode、または読んだ IO の値 |
 | state | `request_error_id` | コントローラが断ったときの ErrorID |
 | state | `request_busy` | 前の要求が終わる前に来たので断った要求の `request_seq`。結果の欄とは別に持つ |
-| state | `robot_mode`・`enable_status`・`running_status`・`error_status`・`collision_state`・`safety_state`・`feedback_age_ms` | 30004 の最新のパケット。`stale_after_ms` より古ければ NaN |
+| state | `robot_mode`・`enable_status`・`running_status`・`error_status`・`collision_state`・`safety_state`・`feedback_age_ms` | 30004 の最新のパケット。`stale_after_ms` より古ければ NaN。`idle_stale_after_ms` より古ければ `read()` が ERROR（下の「つなぎ直し」） |
 | state | `alarm_ids_known` | 1：下のアラーム番号を、今のアラームの間に `GetErrorID()` で読んだ（アラームが始まった後、かつここから送った最後の `ClearError()` の後）。0：読んでいない・読めなかった・33個以上だった・アラームが無い |
 | state | `alarm_id_count` | 番号の数（0〜32）。`alarm_ids_known` が 0 なら 0 |
 | state | `alarm_id_1`〜`alarm_id_32` | 応答の順（制御器の分、続いて各関節のサーボの分）の番号。重複も残す。数より後ろは NaN |
@@ -102,7 +102,7 @@ DobotStudio Pro、Inou Robot Studio の `nova2s` アダプタ、Dobot の ROS �
   - 応答が来なかったら `no_answer` と答え、その接続は使わない。次の要求（または腕の activate）が新しくつなぎ直す。
     新しい接続には遅れた応答が混ざらない。文が効いたかどうかは 30004 の状態で分かる。
   - 腕の 30004 が途切れたときは、`Stop()` を送って `read()` が ERROR を返す。ros2_control が `on_error` に入れ、
-    controller manager から設定し直して戻す（ros2_control の標準の道筋）。
+    controller manager から設定し直して戻す（ros2_control の標準の道筋）。下の「つなぎ直し」。
 - 同じコントローラの腕のコンポーネントが2つあれば、servo できるのは1つだけ。止めたと言えるのも、servo している本人だけ。
 - 出力を設定したら `GetDO` で読み返す。
 - アラーム番号（`GetErrorID()`）は、要求の合間と、要求を1つ終えるたびに、要求と同じスレッドが読む。
@@ -126,7 +126,8 @@ DobotStudio Pro、Inou Robot Studio の `nova2s` アダプタ、Dobot の ROS �
 | `connect_timeout_ms` | |
 | `reply_timeout_ms` | IO・`GetErrorID()`・`Stop()` の応答を待つ時間。腕が servo している間の読みは、これと腕の `reply_timeout_ms` の短い方 |
 | `power_timeout_ms` | 電源・解除の応答を待つ時間と、その後に状態を見る時間 |
-| `stale_after_ms` | |
+| `stale_after_ms` | これより古いパケットは表示せず（NaN）、要求の判断にも使わない |
+| `idle_stale_after_ms` | 省けば 500。`stale_after_ms` 以上。これより新しいパケットが無ければ `read()` が ERROR |
 | `at_rest_below_deg_s` | |
 | `outputs`・`inputs` | 端子の数 |
 
@@ -150,7 +151,24 @@ ros2 launch grinding_arm_server_bridge nova2s_with_arm_server.launch.py \
 
 既知の限界：ドライバは、関節の対応・可動範囲・周期・待ち時間を人が確かめたかを知らない。`read_only: false` にすれば、雛形の提案値（実機で確かめていない）のままでも指令する。確かめた人の名前を書く欄（`joint_map_checked_by`・`limits_checked_by`）は、2026-12-17 のユーザー決定（まだ初期検証なので人の記名は外し、要るときに足す）で外した。値の範囲の検査と `FILL_IN` を断ることは残っている。
 
-設定ファイルの項目はすべて雛形にコメントがある。ドライバには、ポート番号以外の既定値が無い。
+設定ファイルの項目はすべて雛形にコメントがある。ドライバには、ポート番号と `idle_stale_after_ms`（500）のほかに既定値が無い。
+
+## つなぎ直し（LAN を抜いた後、2026-12-24）
+
+- 古さの限度は2つ。指令している腕（active で `read_only: false`）は `stale_after_ms`（50）、指令していない腕（inactive・読み専用）と
+  ダッシュボードは `idle_stale_after_ms`（既定 500）。超えると `read()` が ERROR を返し、ros2_control がハードウェアを
+  unconfigured にする。プロセスは生きたまま。
+- 戻すのは controller manager の `set_hardware_component_state`。ダッシュボード → active、腕 → inactive の順にする
+  （ダッシュボードの要求は active でしか受けない。腕の servo は人が入れる）。`on_configure` が 30004（と 29999）を開き直す。
+  送るのは `RobotMode()` だけ。
+- コントローラがまだ無い・黙っているときは、`on_configure` が FAILURE を返し、ハードウェアは unconfigured のまま次の試みを受ける。
+  1回の失敗は最長でおよそ `connect_timeout_ms` の2倍かかる。
+- 試みるのは監督ノード（`inou-robot-studio-ros2`）。ドライバは自分ではつなぎ直さない。
+- **xacro**：`grinding_robot_description` の `nova2s.ros2_control.xacro` は自分が知っている項目しか書き出さない。
+  `idle_stale_after_ms` を書き出すまでは、設定ファイルに書いても 500 になる。
+- 偽のコントローラで確かめたこと：`test/test_reconnect.cpp`（偽物を消す・黙らせる → ERROR → 失敗する configure → 戻す → configure・activate）と、
+  `tools/check_dashboard_services.py` の最後（本物の controller manager の上で、偽物を SIGSTOP → 両方 unconfigured → 失敗 → SIGCONT → 戻る）。
+  **実機では確かめていない。**
 
 ## テスト（機械なし）
 
@@ -159,7 +177,7 @@ colcon build --packages-select nova2s_driver
 colcon test --packages-select nova2s_driver && colcon test-result --verbose
 ```
 
-`test_nova2s_system` は、127.0.0.1 の空いているポートで偽のコントローラを立て、ライフサイクル全体を通す。偽のコントローラが起こせることは次のとおり。
+`test_nova2s_system`・`test_nova2s_dashboard`・`test_reconnect` は、127.0.0.1 の空いているポートで偽のコントローラを立て、ライフサイクル全体を通す。偽のコントローラが起こせることは次のとおり。
 
 - 応答の遅れ・取りこぼし
 - ErrorID

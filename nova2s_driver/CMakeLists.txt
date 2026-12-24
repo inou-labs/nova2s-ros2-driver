@@ -70,6 +70,9 @@ if(BUILD_TESTING)
   ament_add_gtest(test_nova2s_dashboard test/test_nova2s_dashboard.cpp TIMEOUT 120)
   target_link_libraries(test_nova2s_dashboard ${PROJECT_NAME} fake_nova2s)
 
+  ament_add_gtest(test_reconnect test/test_reconnect.cpp TIMEOUT 120)
+  target_link_libraries(test_reconnect ${PROJECT_NAME} fake_nova2s)
+
   # The fake controller on its own, for running the whole bringup against it
   # (README "偽のコントローラで起動する"). Built with the tests, never installed.
   add_executable(fake_nova2s_server test/fake_nova2s_main.cpp)
