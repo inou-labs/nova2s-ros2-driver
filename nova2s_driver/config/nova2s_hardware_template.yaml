@@ -37,7 +37,9 @@ hardware:
   stale_after_ms: 50
   # The same while nothing is commanded (inactive, or read_only), for the arm and for the
   # dashboard: an ordinary gap in the stream (52 ms was seen, 2026-12-24) is not a fault, a
-  # stream lost (the LAN unplugged) is. Not below stale_after_ms. Optional: 500 when left out.
+  # stream lost (the LAN unplugged) is. Not below stale_after_ms. Optional: 500 (or
+  # stale_after_ms, if larger) when left out. The arm's position older than stale_after_ms is
+  # still shown as not known (NaN), only not an error.
   # ERROR takes the hardware to unconfigured; configuring it again (the supervisor's reconnect)
   # opens new connections. NOTE: grinding_robot_description's nova2s.ros2_control.xacro passes
   # only the keys it lists; until it lists this one, the default applies whatever is written here.

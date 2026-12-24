@@ -189,9 +189,12 @@ CallbackReturn Nova2sSystem::on_configure(const rclcpp_lifecycle::State &)
     fault_.clear();
   }
   if (stop_unconfirmed_.exchange(false)) {
+    // Also by the supervisor's automatic reconnect, with nobody at the arm: what this says is
+    // only that the latch is gone (Codex, on #13).
     RCLCPP_WARN(
-      logger_, "Configuring again after a stop that was not confirmed: whoever does this has "
-      "looked at the arm");
+      logger_, "Configuring again after a stop that was not confirmed: whether the arm has "
+      "stopped is not known. The latch is cleared; activating it again needs the arm checked "
+      "at rest from new readings first (the supervisor's connection_lost check, or a person)");
   }
   faulted_ = false;
   std::string why;
@@ -452,6 +455,14 @@ return_type Nova2sSystem::read(const rclcpp::Time &, const rclcpp::Duration &)
   if (faulted_) {
     forget_the_state();
     return return_type::ERROR;
+  }
+  // Not commanding, the packet older than stale_after_ms and not yet idle_stale_after_ms: no
+  // error, but not shown as the arm's present position either (it may be moving at the pendant;
+  // Codex, on #13). NaN reads as not known downstream.
+  if (!commanding &&
+    Clock::now() - sample->received_at > std::chrono::milliseconds(config_.stale_after_ms))
+  {
+    forget_the_state();
   }
   return return_type::OK;
 }

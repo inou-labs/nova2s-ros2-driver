@@ -1,5 +1,6 @@
 #include "nova2s_driver/config.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <map>
 #include <set>
@@ -74,7 +75,10 @@ struct Reader
   // stale_after_ms, the bound while commanding (2026-12-24, nova2s reconnect contract).
   int idle_stale(int stale_after_ms)
   {
-    auto v = integer_or("idle_stale_after_ms", 9, kMaxIdleStaleMs, kDefaultIdleStaleMs);
+    // Left out: never below stale_after_ms either, so a description with a long
+    // stale_after_ms (up to 1000) loads as it did (Codex, on #13).
+    auto v = integer_or(
+      "idle_stale_after_ms", 9, kMaxIdleStaleMs, std::max(kDefaultIdleStaleMs, stale_after_ms));
     if (!v) {return 0;}
     if (problem.empty() && *v < stale_after_ms) {
       fail(

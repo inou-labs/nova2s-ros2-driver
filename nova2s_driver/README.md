@@ -127,7 +127,7 @@ DobotStudio Pro、Inou Robot Studio の `nova2s` アダプタ、Dobot の ROS �
 | `reply_timeout_ms` | IO・`GetErrorID()`・`Stop()` の応答を待つ時間。腕が servo している間の読みは、これと腕の `reply_timeout_ms` の短い方 |
 | `power_timeout_ms` | 電源・解除の応答を待つ時間と、その後に状態を見る時間 |
 | `stale_after_ms` | これより古いパケットは表示せず（NaN）、要求の判断にも使わない |
-| `idle_stale_after_ms` | 省けば 500。`stale_after_ms` 以上。これより新しいパケットが無ければ `read()` が ERROR |
+| `idle_stale_after_ms` | 省けば 500 と `stale_after_ms` の大きい方。`stale_after_ms` 以上。これより新しいパケットが無ければ `read()` が ERROR |
 | `at_rest_below_deg_s` | |
 | `outputs`・`inputs` | 端子の数 |
 
@@ -157,7 +157,8 @@ ros2 launch grinding_arm_server_bridge nova2s_with_arm_server.launch.py \
 
 - 古さの限度は2つ。指令している腕（active で `read_only: false`）は `stale_after_ms`（50）、指令していない腕（inactive・読み専用）と
   ダッシュボードは `idle_stale_after_ms`（既定 500）。超えると `read()` が ERROR を返し、ros2_control がハードウェアを
-  unconfigured にする。プロセスは生きたまま。
+  unconfigured にする。プロセスは生きたまま。指令していない腕も、`stale_after_ms` より古いパケットの位置と速度は NaN にする
+  （ERROR にはしない）。
 - 戻すのは controller manager の `set_hardware_component_state`。ダッシュボード → active、腕 → inactive の順にする
   （ダッシュボードの要求は active でしか受けない。腕の servo は人が入れる）。`on_configure` が 30004（と 29999）を開き直す。
   送るのは `RobotMode()` だけ。

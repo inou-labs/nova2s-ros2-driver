@@ -138,6 +138,12 @@ TEST(Config, IdleStaleAfterMsIsFiveHundredWhenLeftOutAndNeverBelowStaleAfterMs)
   EXPECT_NE(why.find("idle_stale_after_ms"), std::string::npos) << why;
   params["idle_stale_after_ms"] = "FILL_IN";
   EXPECT_FALSE(parse_config(description(params), &why));
+  // Left out with a long stale_after_ms: never below it (Codex, on #13).
+  params = commanding_params(1, 2);
+  params["stale_after_ms"] = "800";
+  c = parse_config(description(params), &why);
+  ASSERT_TRUE(c) << why;
+  EXPECT_EQ(c->idle_stale_after_ms, 800);
   // Read only reads it too.
   ParamMap read_only{
     {"robot_ip", "127.0.0.1"}, {"read_only", "true"}, {"stale_after_ms", "100"},

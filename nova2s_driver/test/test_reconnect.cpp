@@ -5,6 +5,7 @@
 // inactive -> active); tools/check_dashboard_services.py does the same through a real one.
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <memory>
@@ -160,6 +161,9 @@ TEST_F(ReconnectTest, AReadOnlyArmRidesOutAGapLongerThanStaleAfterMs)
   ASSERT_EQ(read_for(100ms, [this] {return arm_read();}), return_type::OK);
   fake->knobs.feedback_paused = true;  // 200 ms: longer than stale_after_ms (50), not 500
   EXPECT_EQ(read_for(200ms, [this] {return arm_read();}), return_type::OK) << arm->fault();
+  // No error, but the old position is not shown as the present one (Codex, on #13).
+  EXPECT_TRUE(std::isnan(value_of(arm_states, "joint1/position")));
+  EXPECT_TRUE(std::isnan(value_of(arm_states, "joint1/velocity")));
   fake->knobs.feedback_paused = false;
   EXPECT_EQ(read_for(100ms, [this] {return arm_read();}), return_type::OK) << arm->fault();
   EXPECT_FALSE(std::isnan(value_of(arm_states, "joint1/position")));
@@ -184,8 +188,10 @@ TEST_F(ReconnectTest, AnInactiveCommandingArmRidesOutTheGapAndAnActiveOneDoesNot
   fake->knobs.feedback_paused = true;
   EXPECT_EQ(read_for(200ms, [this] {return arm->read(time, period);}), return_type::OK)
     << arm->fault();
+  EXPECT_TRUE(std::isnan(value_of(arm_states, "joint1/position")));
   fake->knobs.feedback_paused = false;
   ASSERT_EQ(read_for(100ms, [this] {return arm->read(time, period);}), return_type::OK);
+  EXPECT_FALSE(std::isnan(value_of(arm_states, "joint1/position")));
   // Active: stale_after_ms (50) as before, and the arm is stopped.
   ASSERT_EQ(arm->on_activate(state), CallbackReturn::SUCCESS);
   for (auto & c : arm_commands) {(void)c.set_value(value_of(arm_states, c.get_prefix_name() + "/position"));}
@@ -291,4 +297,39 @@ TEST_F(ReconnectTest, ConfiguringFailsWhileTheStreamIsSilentAndSucceedsOnceItCom
   EXPECT_EQ(read_for(100ms, [this] {return dashboard_read();}), return_type::OK);
   EXPECT_FALSE(std::isnan(value_of(arm_states, "joint1/position")));
   expect_only_probes(*fake);
+}
+
+// Lost while servoing (Codex, on #13): ServoJ went out, then the controller goes away. The arm
+// goes to ERROR, its Stop() cannot be confirmed; configuring fails while it is gone, and once it
+// is back the arm comes back inactive with the latch cleared. Nothing of before is sent to the
+// controller that is back: no ServoJ, no power or alarm sentence, only the probe.
+TEST_F(ReconnectTest, LostWhileServoingTheArmComesBackInactiveAndSendsNothingOfBefore)
+{
+  make_arm(commanding_params(dp, fp), true);
+  ASSERT_EQ(arm->on_configure(state), CallbackReturn::SUCCESS);
+  ASSERT_EQ(arm->on_activate(state), CallbackReturn::SUCCESS);
+  const auto began = std::chrono::steady_clock::now();
+  auto ramp = [this, began] {
+      const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+      (void)arm_commands[0].set_value(std::min(5.0, 20.0 * t) * M_PI / 180.0);
+      for (std::size_t i = 1; i < arm_commands.size(); ++i) {(void)arm_commands[i].set_value(0.0);}
+      return arm_read();
+    };
+  ASSERT_EQ(read_for(300ms, ramp), return_type::OK) << arm->fault();
+  ASSERT_GT(fake->count("ServoJ"), 0u);
+
+  fake.reset();  // gone mid-motion
+  EXPECT_EQ(read_for(1000ms, ramp), return_type::ERROR);
+  ASSERT_EQ(arm->on_error(state), CallbackReturn::SUCCESS);  // Stop() cannot be sent nor seen
+  EXPECT_TRUE(std::isnan(value_of(arm_states, "joint1/position")));
+  EXPECT_EQ(arm->on_configure(state), CallbackReturn::FAILURE);
+
+  fake.emplace(dp, fp);
+  ASSERT_EQ(arm->on_configure(state), CallbackReturn::SUCCESS);  // inactive, as the supervisor leaves it
+  ASSERT_EQ(read_for(200ms, [this] {return arm->read(time, period);}), return_type::OK)
+    << arm->fault();
+  EXPECT_FALSE(std::isnan(value_of(arm_states, "joint1/position")));
+  std::this_thread::sleep_for(100ms);
+  expect_only_probes(*fake);
+  EXPECT_EQ(fake->count("ServoJ"), 0u);
 }
