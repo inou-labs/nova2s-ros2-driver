@@ -2,8 +2,9 @@
 //   fake_nova2s_server [dashboard_port] [feedback_port]   (defaults 29999 30004, on 127.0.0.1)
 // SIGUSR1 raises an alarm, as at the pendant; GetErrorID() then answers with the text between
 // the braces in NOVA2S_FAKE_ERROR_ID_REPLY if it is set (e.g. "[[22,7],[],[22],[],[],[],[]]").
-// A ClearError() clears it.
+// A ClearError() clears it. SIGUSR2 makes the tool unreadable: Tool[0] is sent as NaN from then on.
 #include <csignal>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <thread>
@@ -14,8 +15,10 @@ namespace
 {
 volatile std::sig_atomic_t quit = 0;
 volatile std::sig_atomic_t alarm_asked = 0;
+volatile std::sig_atomic_t tool_garble_asked = 0;
 void on_signal(int) {quit = 1;}
 void on_alarm_signal(int) {alarm_asked = 1;}
+void on_tool_signal(int) {tool_garble_asked = 1;}
 }
 
 int main(int argc, char ** argv)
@@ -25,6 +28,7 @@ int main(int argc, char ** argv)
   std::signal(SIGINT, on_signal);
   std::signal(SIGTERM, on_signal);
   std::signal(SIGUSR1, on_alarm_signal);
+  std::signal(SIGUSR2, on_tool_signal);
   nova2s_driver::FakeNova2s fake(dashboard, feedback);
   std::printf(
     "FAKE Nova 2s (not a robot) on 127.0.0.1: commands %u, feedback %u\n",
@@ -40,6 +44,13 @@ int main(int argc, char ** argv)
       }
       fake.raise_alarm();
       std::printf("fake: alarm raised\n");
+    }
+    if (tool_garble_asked) {
+      tool_garble_asked = 0;
+      nova2s_driver::FakeNova2s::Tool tool;
+      tool.position_mm[0] = std::nan("");
+      fake.set_tool(tool);
+      std::printf("fake: tool unreadable (Tool[0] NaN)\n");
     }
     auto sentences = fake.sentences();
     for (; seen < sentences.size(); ++seen) {

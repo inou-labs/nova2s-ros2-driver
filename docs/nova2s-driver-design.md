@@ -367,6 +367,22 @@ JTC はゴールがキャンセルされると、その時の**測った**位置
      弱くなるのは、2周期の余裕だけである。
    - 閉じ方：ServoJ の正常な応答を受け取った時刻を記録し、そこから2周期を測る。
 
+### (g3) ツールと荷重（`SafetyState.tool_*`・`payload_*`、2026-12-24 追加）
+
+コントローラが今使っているツール（TCP）と荷重（質量・重心）を、Studio のページで見せるため（ROS の経路の「TCPと重心」）。
+**表示だけ**。ドライバも監督ノードも Web アプリも、この値で何も断らない・何も決めない（設定するのはペンダント）。
+
+- 同じ 30004 のパケットから読む。オフセットはベンダの表で、Studio の旧 TS（`arm-server/nova2s-feedback.ts` の `toolIn`）と同じ：
+  `Tool` 1013（int8、使っているツール座標系の番号）、`Tool[6]` 1248〜1295（double：x・y・z mm、rx・ry・rz deg）、
+  `Load` 1168（double、kg）、`CenterX/Y/Z` 1176〜1199（double、mm）。**実機で照らしていない。**
+  回転の順（オイラー角の並び）はベンダが公開していない。
+- `decode_feedback` は、これらが有限でなくてもパケットを断らない（関節の読みは使える）。`tool_and_load_finite()` が、全部が有限かを言う。
+- ダッシュボードのハードウェアは GPIO の状態インタフェース `tool_index`・`tool_x_mm`・`tool_y_mm`・`tool_z_mm`・
+  `tool_rx_deg`・`tool_ry_deg`・`tool_rz_deg`・`payload_mass_kg`・`payload_cog_x_mm`・`payload_cog_y_mm`・`payload_cog_z_mm` で出す。
+  パケットが新しくないとき、または1つでも有限でないときは、**全部** NaN（一部だけ見せると、使っていないツールに見える）。
+- `DashboardController` は、`fresh` で、11個が全部有限で、番号が int8 に収まるときだけ `tool_known` を true にする。
+  false なら、ほかの欄は 0 のままで何も言わない。
+
 ## 5. 設定
 
 - 設定ファイルの雛形：`nova2s_driver/config/nova2s_hardware_template.yaml`。これを写して埋め、次のように渡す。
@@ -446,6 +462,7 @@ Checked by: <名前>
     実機で違えば、読みはいつも `ARM_SERVOING` で断られる（危ない側には倒れない）。
   - servo 中に読みを1つ挟んだときの ServoJ の遅れ（最長 40 ms 程度のはず）が、実機の補間でどう見えるか
   - 1420 の安全状態のバイト
+  - ツールと荷重のオフセット（1013・1168〜1199・1248〜1295、§4 (g3)）と、回転の並び
   - 30004 に2本つないでよいか
   
   どれも偽のコントローラでしか確かめていない。

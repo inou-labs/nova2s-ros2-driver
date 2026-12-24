@@ -34,9 +34,16 @@ constexpr std::size_t kQdActual = 480;          // double x 6, degrees per secon
 constexpr std::size_t kEnableStatus = 1026;     // char
 constexpr std::size_t kRunningStatus = 1028;    // char
 constexpr std::size_t kErrorStatus = 1029;      // char
+constexpr std::size_t kToolIndex = 1013;        // int8, 工具坐标系编号 (which tool is active)
 constexpr std::size_t kRobotType = 1031;        // char
 constexpr std::size_t kCollisionState = 1038;   // char
 constexpr std::size_t kCurrentCommandId = 1112; // uint64
+// The tool and the load the controller is using (shown, never used to decide). From the
+// vendor's table, as Inou Robot Studio's adapter reads them (arm-server/nova2s-feedback.ts,
+// toolIn). NOT checked on the real arm.
+constexpr std::size_t kLoad = 1168;             // double, kg
+constexpr std::size_t kCenter = 1176;           // double x 3 (CenterX/Y/Z), mm
+constexpr std::size_t kToolValue = 1248;        // double x 6 (Tool[6]): x y z mm, then rx ry rz deg
 // 安全状態: eight active-low bits (SafetyStateBit). From the vendor's 二次开发 notes, as Inou
 // Robot Studio's adapter reads it (arm-server/nova2s-feedback.ts). NOT checked on the real arm.
 constexpr std::size_t kSafetyState = 1420;      // char
@@ -88,7 +95,18 @@ struct Feedback
   std::uint8_t collision_state = 0;
   std::uint64_t current_command_id = 0;
   std::uint8_t safety_state = 0xff;  // all bits high: no stop in force
+  // The tool and the load, as they came: a number that is not finite is kept, not refused
+  // (the joints still count), and tool_and_load_finite() says whether they can be shown.
+  std::int8_t tool_index = 0;
+  std::array<double, 3> tool_position_mm{};   // Tool[0..2], from the flange
+  // Tool[3..5]. The vendor does not publish the order the rotations are applied in.
+  std::array<double, 3> tool_rotation_deg{};
+  double payload_mass_kg = 0.0;               // Load
+  std::array<double, 3> payload_cog_mm{};     // CenterX/Y/Z
 };
+
+// True only when every tool and load number in `f` is finite.
+bool tool_and_load_finite(const Feedback & f);
 
 // Reads one whole packet starting at `bytes`. Refuses (nullopt, with `why`) anything that is
 // not exactly a packet: the declared size, the structure check, and six finite joint angles.

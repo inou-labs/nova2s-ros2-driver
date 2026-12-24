@@ -5,7 +5,8 @@ of ONE fake Nova 2s on 127.0.0.1, sharing its command port. Test values, not a c
     dashboard_check_description.py <dashboard_port> <feedback_port> [--without-alarm-ids]
 
 --without-alarm-ids: as a description written before the alarm numbers were added (no
-alarm_ids_known, alarm_id_count, alarm_id_1..32), which must still start."""
+alarm_ids_known, alarm_id_count, alarm_id_1..32, nor the tool and load interfaces of
+2026-12-24), which must still start."""
 import sys
 
 dp, fp = sys.argv[1], sys.argv[2]
@@ -40,6 +41,9 @@ states = ["robot_mode", "enable_status", "running_status", "error_status", "coll
           "request_error_id", "request_busy"]
 if "--without-alarm-ids" not in sys.argv[3:]:
     states += ["alarm_ids_known", "alarm_id_count"] + [f"alarm_id_{i}" for i in range(1, 33)]
+    states += ["tool_index", "tool_x_mm", "tool_y_mm", "tool_z_mm", "tool_rx_deg", "tool_ry_deg",
+               "tool_rz_deg", "payload_mass_kg", "payload_cog_x_mm", "payload_cog_y_mm",
+               "payload_cog_z_mm"]
 gpio = ('<gpio name="nova2s_dashboard">'
         + "".join(f'<command_interface name="{n}"/>' for n in commands)
         + "".join(f'<state_interface name="{n}"/>' for n in states) + '</gpio>')

@@ -31,3 +31,19 @@ bool alarm_ids_known
 # Every id in the reply, in its order (the controller's list first, then each joint servo's),
 # duplicates kept. Empty unless alarm_ids_known. Look them up in Dobot's alarm tables.
 int32[] alarm_ids
+# The tool and the load the controller is using (2026-12-24), from the same packet: set at the
+# pendant, shown here, never used to decide anything. Offsets from the vendor's table
+# (Tool 1013, Tool[6] 1248, Load 1168, CenterX/Y/Z 1176); NOT checked on the real arm.
+# tool_known false: `fresh` is false, or a number of them in the packet is not finite; every
+# field below is then 0 and says nothing.
+bool tool_known
+# Tool (int8): the number of the tool coordinate system in use.
+int8 tool_index
+# Tool[0..2]: the tool centre point from the flange, mm.
+float64[3] tool_position_mm
+# Tool[3..5], deg. The vendor does not publish the order the rotations are applied in.
+float64[3] tool_rotation_deg
+# Load, kg.
+float64 payload_mass_kg
+# CenterX/Y/Z: the load's centre of gravity, mm.
+float64[3] payload_cog_mm

@@ -29,6 +29,12 @@
 //                              last ClearError() sent from here), else 0 (no alarm included)
 //            alarm_id_count    how many, 0..kMaxAlarmIds (0 unless known)
 //            alarm_id_1 .. alarm_id_32  the ids in the reply's order; NaN past the count
+//   state    tool_index, tool_x_mm, tool_y_mm, tool_z_mm, tool_rx_deg, tool_ry_deg,
+//            tool_rz_deg, payload_mass_kg, payload_cog_x_mm, payload_cog_y_mm,
+//            payload_cog_z_mm (2026-12-24): the tool and the load the controller is using,
+//            from the newest packet (Tool 1013, Tool[6] 1248, Load 1168, CenterX/Y/Z 1176).
+//            Shown, never used to decide. ALL NaN while no packet is fresh, and while any one
+//            of them in the newest packet is not finite.
 //
 // The requests run on this component's own thread, never in read() or write(), and each holds
 // the shared link's mutex from its first check to its last reading. Nothing is sent while the
@@ -104,6 +110,13 @@ enum class RequestResult : int
 
 // The most alarm numbers said; a reply with more is said as not known (never cut short).
 constexpr std::size_t kMaxAlarmIds = 32;
+
+// The tool and load state interfaces, in this order (nova2s_controllers' DashboardController
+// reads them by these names).
+constexpr std::size_t kToolStateCount = 11;
+constexpr std::array<const char *, kToolStateCount> kToolStateNames = {
+  "tool_index", "tool_x_mm", "tool_y_mm", "tool_z_mm", "tool_rx_deg", "tool_ry_deg",
+  "tool_rz_deg", "payload_mass_kg", "payload_cog_x_mm", "payload_cog_y_mm", "payload_cog_z_mm"};
 
 struct DashboardConfig
 {
@@ -243,6 +256,7 @@ private:
   double seq_command_ = 0, kind_command_ = 0, terminal_command_ = 0, value_command_ = 0;
   double alarm_ids_known_state_ = 0, alarm_id_count_state_ = 0;
   std::array<double, kMaxAlarmIds> alarm_id_states_{};
+  std::array<double, kToolStateCount> tool_states_{};  // in kToolStateNames' order
 
   double last_seq_seen_ = 0.0;  // write() only
 

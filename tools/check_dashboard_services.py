@@ -102,6 +102,14 @@ def main():
             # No alarm: no numbers claimed.
             if s.alarm_ids_known or list(s.alarm_ids):
                 node.failures.append("safety_state claimed alarm numbers without an alarm")
+            # The fake's tool and load (FakeNova2s::Tool's defaults), as the packet said them.
+            got = (s.tool_known, s.tool_index, list(s.tool_position_mm), list(s.tool_rotation_deg),
+                   s.payload_mass_kg, list(s.payload_cog_mm))
+            want = (True, 1, [1.5, -2.25, 120.0], [0.0, 0.0, 90.0], 0.75, [0.0, 0.0, 35.0])
+            ok = got == want
+            print(f"{'ok  ' if ok else 'FAIL'} tool and load in safety_state: {got}")
+            if not ok:
+                node.failures.append(f"safety_state did not say the fake's tool and load {want}: {got}")
 
         # The arm starts inactive: the dashboard may speak.
         node.expect("disable", node.power("disable"), DashboardResult.DONE)
@@ -171,6 +179,18 @@ def main():
               f"{(s.alarm_ids_known, list(s.alarm_ids)) if s else None}")
         if not ok:
             node.failures.append("safety_state still said alarm numbers after the clear")
+
+        # A tool number that is not finite (SIGUSR2: Tool[0] NaN): the packet still counts,
+        # the tool and the load say nothing.
+        os.kill(int(os.environ["NOVA2S_FAKE_PID"]), signal.SIGUSR2)
+        s = node.wait_safety(lambda m: m.fresh and not m.tool_known, 10.0)
+        ok = (s is not None and s.tool_index == 0 and list(s.tool_position_mm) == [0.0] * 3
+              and list(s.tool_rotation_deg) == [0.0] * 3 and s.payload_mass_kg == 0.0
+              and list(s.payload_cog_mm) == [0.0] * 3)
+        print(f"{'ok  ' if ok else 'FAIL'} an unreadable tool reads as not known: "
+              f"{(s.tool_known, s.tool_index, list(s.tool_position_mm)) if s else None}")
+        if not ok:
+            node.failures.append("safety_state said a tool with a number that is not finite")
     except Exception as e:  # noqa: BLE001 - the check reports, never hides
         node.failures.append(str(e))
     print("FAILURES: " + ", ".join(node.failures) if node.failures else "ALL OK")

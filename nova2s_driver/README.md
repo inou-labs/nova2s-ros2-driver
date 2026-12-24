@@ -70,6 +70,7 @@ DobotStudio Pro、Inou Robot Studio の `nova2s` アダプタ、Dobot の ROS �
   - それらを足す前に書かれた記述でも、そのまま起動し、`DashboardController` はアラーム番号を出す。
   - これは `tools/check-dashboard-services.sh <ws> --without-alarm-ids` で確かめている。CI も両方を走らせる。
   - 使う側は、記述をこの表とそろえるために、これらを `<gpio>` に足してよい（足さなくても動きは同じ）。
+  - ツールと荷重の状態インタフェース（2026-12-24、下の表）も同じ。`--without-alarm-ids` の記述はこれらも書かない。
 
 | 種類 | 名前 | 意味 |
 |---|---|---|
@@ -86,6 +87,7 @@ DobotStudio Pro、Inou Robot Studio の `nova2s` アダプタ、Dobot の ROS �
 | state | `alarm_ids_known` | 1：下のアラーム番号を、今のアラームの間に `GetErrorID()` で読んだ（アラームが始まった後、かつここから送った最後の `ClearError()` の後）。0：読んでいない・読めなかった・33個以上だった・アラームが無い |
 | state | `alarm_id_count` | 番号の数（0〜32）。`alarm_ids_known` が 0 なら 0 |
 | state | `alarm_id_1`〜`alarm_id_32` | 応答の順（制御器の分、続いて各関節のサーボの分）の番号。重複も残す。数より後ろは NaN |
+| state | `tool_index`・`tool_x_mm`・`tool_y_mm`・`tool_z_mm`・`tool_rx_deg`・`tool_ry_deg`・`tool_rz_deg`・`payload_mass_kg`・`payload_cog_x_mm`・`payload_cog_y_mm`・`payload_cog_z_mm` | コントローラが使っているツールと荷重（30004 の `Tool` 1013・`Tool[6]` 1248・`Load` 1168・`CenterX/Y/Z` 1176、**実機で未確認**）。表示だけ。パケットが古いか、1つでも有限でなければ全部 NaN |
 
 要求の扱い：
 - 要求は1つずつ。前の要求が終わる前に来た要求は待たせず、断る（`request_busy`）。
