@@ -1,5 +1,6 @@
 #include "nova2s_driver/config.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <map>
 #include <set>
@@ -61,6 +62,33 @@ struct Reader
     return static_cast<int>(*n);
   }
 
+  // A whole number that may be left out (absent or empty, as the xacro writes a key the
+  // hardware file does not have): `fallback` then.
+  std::optional<int> integer_or(const std::string & key, int low, int high, int fallback)
+  {
+    auto it = params.find(key);
+    if (it == params.end() || it->second.empty()) {return fallback;}
+    return integer(key, low, high);
+  }
+
+  // idle_stale_after_ms: how old a packet may be while nothing is commanded. Not below
+  // stale_after_ms, the bound while commanding (2026-12-24, nova2s reconnect contract).
+  int idle_stale(int stale_after_ms)
+  {
+    // Left out: never below stale_after_ms either, so a description with a long
+    // stale_after_ms (up to 1000) loads as it did (Codex, on #13).
+    auto v = integer_or(
+      "idle_stale_after_ms", 9, kMaxIdleStaleMs, std::max(kDefaultIdleStaleMs, stale_after_ms));
+    if (!v) {return 0;}
+    if (problem.empty() && *v < stale_after_ms) {
+      fail(
+        "idle_stale_after_ms is " + std::to_string(*v) + ", below stale_after_ms (" +
+        std::to_string(stale_after_ms) + ")");
+      return 0;
+    }
+    return *v;
+  }
+
   std::optional<bool> boolean(const std::string & key)
   {
     auto t = text(key);
@@ -120,6 +148,7 @@ std::optional<DriverConfig> parse_config(
   if (auto v = hw.boolean("read_only")) {c.read_only = *v;}
   if (auto v = hw.integer("stale_after_ms", 9, 1000)) {c.stale_after_ms = *v;}
   if (auto v = hw.integer("connect_timeout_ms", 100, 30000)) {c.connect_timeout_ms = *v;}
+  c.idle_stale_after_ms = hw.idle_stale(c.stale_after_ms);
 
   if (!c.read_only) {
     // ServoJ's own ranges (interface document §3.91), and t >= 0.004 s.
@@ -200,6 +229,7 @@ std::optional<DashboardConfig> parse_dashboard_config(
   if (auto v = hw.integer("reply_timeout_ms", 1, 1000)) {c.reply_timeout_ms = *v;}
   if (auto v = hw.integer("power_timeout_ms", 100, 10000)) {c.power_timeout_ms = *v;}
   if (auto v = hw.integer("stale_after_ms", 9, 1000)) {c.stale_after_ms = *v;}
+  c.idle_stale_after_ms = hw.idle_stale(c.stale_after_ms);
   if (auto v = hw.number("at_rest_below_deg_s", 0.001, 10.0)) {c.at_rest_below_deg_s = *v;}
   // How many terminals the control box has is not published for the model, only per box.
   if (auto v = hw.integer("outputs", 0, 64)) {c.outputs = *v;}

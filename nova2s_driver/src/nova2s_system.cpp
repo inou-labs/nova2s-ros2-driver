@@ -189,9 +189,12 @@ CallbackReturn Nova2sSystem::on_configure(const rclcpp_lifecycle::State &)
     fault_.clear();
   }
   if (stop_unconfirmed_.exchange(false)) {
+    // Also by the supervisor's automatic reconnect, with nobody at the arm: what this says is
+    // only that the latch is gone (Codex, on #13).
     RCLCPP_WARN(
-      logger_, "Configuring again after a stop that was not confirmed: whoever does this has "
-      "looked at the arm");
+      logger_, "Configuring again after a stop that was not confirmed: whether the arm has "
+      "stopped is not known. The latch is cleared; activating it again needs the arm checked "
+      "at rest from new readings first (the supervisor's connection_lost check, or a person)");
   }
   faulted_ = false;
   std::string why;
@@ -273,6 +276,11 @@ CallbackReturn Nova2sSystem::on_activate(const rclcpp_lifecycle::State &)
   }
   position_states_rad_ = to_urdf_rad(sample->feedback.q_actual_deg);
   velocity_states_rad_s_ = to_urdf_rad(sample->feedback.qd_actual_deg_s);
+  // Believed (idle_stale_after_ms) but older than stale_after_ms: not shown as the present
+  // position, as read() does (Codex, on #13, round 2).
+  if (Clock::now() - sample->received_at > std::chrono::milliseconds(config_.stale_after_ms)) {
+    forget_the_state();
+  }
 
   if (config_.read_only) {
     active_ = true;
@@ -314,7 +322,8 @@ CallbackReturn Nova2sSystem::on_activate(const rclcpp_lifecycle::State &)
     RCLCPP_ERROR(logger_, "Not activating: no feedback packet after taking the command port");
     return CallbackReturn::FAILURE;
   }
-  reason = judge_feedback(*sample, false);
+  // About to command: judged by the commanding bound.
+  reason = judge_feedback(*sample, false, true);
   if (!reason.empty()) {
     RCLCPP_ERROR(logger_, "Not activating: %s", reason.c_str());
     return CallbackReturn::FAILURE;
@@ -452,6 +461,14 @@ return_type Nova2sSystem::read(const rclcpp::Time &, const rclcpp::Duration &)
     forget_the_state();
     return return_type::ERROR;
   }
+  // Not commanding, the packet older than stale_after_ms and not yet idle_stale_after_ms: no
+  // error, but not shown as the arm's present position either (it may be moving at the pendant;
+  // Codex, on #13). NaN reads as not known downstream.
+  if (!commanding &&
+    Clock::now() - sample->received_at > std::chrono::milliseconds(config_.stale_after_ms))
+  {
+    forget_the_state();
+  }
   return return_type::OK;
 }
 
@@ -508,13 +525,20 @@ std::array<double, 6> Nova2sSystem::to_controller_deg(const std::array<double, 6
   return out;
 }
 
-std::string Nova2sSystem::judge_feedback(const FeedbackSample & sample, bool commanding) const
+std::string Nova2sSystem::judge_feedback(
+  const FeedbackSample & sample, bool commanding, bool strict_age) const
 {
   const double age_ms =
     std::chrono::duration<double, std::milli>(Clock::now() - sample.received_at).count();
-  if (age_ms > config_.stale_after_ms) {
+  // While commanding, as before: stale_after_ms. While not (inactive, read_only), the arm moves
+  // only at the pendant and an ordinary gap in the stream is not a fault: idle_stale_after_ms
+  // (2026-12-24, the user's call (A) on the nova2s reconnect contract).
+  const bool strict = commanding || strict_age;
+  const int limit_ms = strict ? config_.stale_after_ms : config_.idle_stale_after_ms;
+  if (age_ms > limit_ms) {
     return "the newest feedback packet is " + std::to_string(static_cast<int>(age_ms)) +
-           " ms old (stale_after_ms " + std::to_string(config_.stale_after_ms) + ")" +
+           " ms old (" + (strict ? "stale_after_ms " : "idle_stale_after_ms ") +
+           std::to_string(limit_ms) + ")" +
            (feedback_.connected() ? "" : ": " + feedback_.last_problem());
   }
   if (!commanding) {return "";}

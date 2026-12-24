@@ -84,7 +84,12 @@ private:
   bool stop_and_watch_once(const std::string & because);
   void end_servo_thread();
   void stop_if_commanded(const std::string & because);
-  std::string judge_feedback(const FeedbackSample & sample, bool commanding) const;
+  // "" when `sample` may be believed, else why not. A packet older than stale_after_ms is not
+  // believed while `commanding` (active and not read_only) or when `strict_age`, and one older
+  // than idle_stale_after_ms is never (2026-12-24, nova2s reconnect contract). Only while
+  // `commanding` are alarms, collisions and modes judged too.
+  std::string judge_feedback(
+    const FeedbackSample & sample, bool commanding, bool strict_age = false) const;
   // One call on the shared command port, holding its mutex for the call only.
   DashboardLink::Result call(const std::string & command, int timeout_ms);
   // A ServoJ, recorded for the dashboard's at-rest rule in the same hold of the mutex

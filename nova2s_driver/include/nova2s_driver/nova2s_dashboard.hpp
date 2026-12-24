@@ -23,7 +23,10 @@
 //            request_error_id  the controller's ErrorID when it refused (kControllerRefused)
 //   state    robot_mode, enable_status, running_status, error_status, collision_state,
 //            safety_state (the 30004 byte as it came, active-low bits), feedback_age_ms.
-//            NaN while no packet is fresher than stale_after_ms.
+//            NaN while no packet is fresher than stale_after_ms. With none fresher than
+//            idle_stale_after_ms (the stream closed, or silent: the LAN unplugged) read()
+//            returns ERROR; ros2_control takes the component to unconfigured, and configuring it
+//            again opens a new stream (2026-12-24, nova2s reconnect contract).
 //   state    alarm_ids_known   1 when the alarm numbers below were read by GetErrorID() during
 //                              the alarm the newest packet shows (after it began and after the
 //                              last ClearError() sent from here), else 0 (no alarm included)
@@ -61,6 +64,7 @@
 #include <vector>
 
 #include "hardware_interface/system_interface.hpp"
+#include "nova2s_driver/config.hpp"
 #include "nova2s_driver/feedback_reader.hpp"
 #include "nova2s_driver/shared_link.hpp"
 #include "rclcpp/rclcpp.hpp"
@@ -126,7 +130,10 @@ struct DashboardConfig
   int connect_timeout_ms = 0;
   int reply_timeout_ms = 0;     // IO and Stop()
   int power_timeout_ms = 0;     // the reply to a power / alarm sentence, and the watch after it
-  int stale_after_ms = 0;
+  int stale_after_ms = 0;       // a packet older than this is not shown (NaN), nor judged on
+  // No packet fresher than this and read() goes to ERROR: the 30004 stream is lost (closed, or
+  // silent as when the LAN is unplugged), and configuring again is what opens a new one.
+  int idle_stale_after_ms = kDefaultIdleStaleMs;
   double at_rest_below_deg_s = 0.0;
   int outputs = 0;              // the controller's digital output terminals (no default)
   int inputs = 0;
@@ -239,6 +246,8 @@ private:
   std::optional<FeedbackSample> fresh_sample() const;
   bool still_fresh(const FeedbackSample & sample) const;
   void end_worker();
+  // What the 30004 packets said, as none: NaN, and no alarm numbers.
+  void forget_the_feedback();
 
   rclcpp::Logger logger_ = rclcpp::get_logger("Nova2sDashboard");
   std::function<void()> after_skip_for_test_;

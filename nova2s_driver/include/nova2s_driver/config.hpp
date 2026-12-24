@@ -3,7 +3,7 @@
 // NOTHING THE VENDOR DOES NOT PUBLISH HAS A DEFAULT. Which controller axis is which URDF
 // joint, its sign, the streaming period, the limits and the timeouts all come from the
 // description (config/nova2s_hardware_template.yaml), or the hardware refuses to load.
-// Only the vendor's published port numbers have defaults.
+// Only the vendor's published port numbers have defaults, and idle_stale_after_ms (below).
 #ifndef NOVA2S_DRIVER__CONFIG_HPP_
 #define NOVA2S_DRIVER__CONFIG_HPP_
 
@@ -16,6 +16,13 @@
 
 namespace nova2s_driver
 {
+
+// idle_stale_after_ms, when the description leaves it out (2026-12-24, the user's call on the
+// nova2s reconnect contract: only while nothing is commanded is a packet believed this old).
+// The one setting without a vendor's number that has a default: a description written before
+// it (the xacro passes only the keys it knows) loads as it did, with the idle bound loosened.
+constexpr int kDefaultIdleStaleMs = 500;
+constexpr int kMaxIdleStaleMs = 5000;
 
 struct JointMap
 {
@@ -44,7 +51,11 @@ struct DriverConfig
   double max_joint_velocity_deg_s = 0.0;
   double at_rest_below_deg_s = 0.0;
   int reply_timeout_ms = 0;         // a ServoJ reply later than this stops the arm
-  int stale_after_ms = 0;           // a feedback packet older than this is not believed
+  // A feedback packet older than this is not believed while commanding (active and not
+  // read_only): read() goes to ERROR and the arm is stopped.
+  int stale_after_ms = 0;
+  // The same while nothing is commanded (inactive, or read_only): >= stale_after_ms.
+  int idle_stale_after_ms = kDefaultIdleStaleMs;
   int stop_timeout_ms = 0;          // how long Stop() and the stopping are watched
   int connect_timeout_ms = 0;
 

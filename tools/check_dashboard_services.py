@@ -13,7 +13,8 @@ import sys
 import time
 
 import rclpy
-from controller_manager_msgs.srv import SetHardwareComponentState
+from controller_manager_msgs.srv import (ListControllers, ListHardwareComponents,
+                                         SetHardwareComponentState, SwitchController)
 from nova2s_msgs.msg import DashboardResult, SafetyState
 from nova2s_msgs.srv import Power, ReadSignal, SetOutput
 from lifecycle_msgs.msg import State
@@ -62,12 +63,48 @@ class Check(Node):
         return self.call(Power, f"{CONTROLLER}/{which}", Power.Request()).result
 
     def arm(self, active):
+        return self.hardware("nova2s", active)
+
+    def hardware(self, name, active, timeout_s=10.0):
         req = SetHardwareComponentState.Request()
-        req.name = "nova2s"
+        req.name = name
         req.target_state.id = State.PRIMARY_STATE_ACTIVE if active else State.PRIMARY_STATE_INACTIVE
         req.target_state.label = "active" if active else "inactive"
-        r = self.call(SetHardwareComponentState, "/controller_manager/set_hardware_component_state", req)
+        r = self.call(SetHardwareComponentState, "/controller_manager/set_hardware_component_state", req,
+                      timeout_s)
         return r.ok
+
+    def hardware_states(self):
+        r = self.call(ListHardwareComponents, "/controller_manager/list_hardware_components",
+                      ListHardwareComponents.Request())
+        return {c.name: c.state.label for c in r.component}
+
+    def wait_hardware(self, what, timeout_s):
+        """The hardware states once what(states) holds, or the last seen."""
+        deadline = time.monotonic() + timeout_s
+        states = {}
+        while time.monotonic() < deadline:
+            states = self.hardware_states()
+            if what(states):
+                return states
+            time.sleep(0.1)
+        return states
+
+    def ensure_dashboard_controller_active(self):
+        r = self.call(ListControllers, "/controller_manager/list_controllers", ListControllers.Request())
+        now = {c.name: c.state for c in r.controller}.get(CONTROLLER.lstrip("/"))
+        if now == "active":
+            return True
+        req = SwitchController.Request()
+        req.activate_controllers = [CONTROLLER.lstrip("/")]
+        req.strictness = SwitchController.Request.STRICT
+        return self.call(SwitchController, "/controller_manager/switch_controller", req).ok
+
+    def check(self, what, ok, detail=""):
+        print(f"{'ok  ' if ok else 'FAIL'} {what}{': ' + str(detail) if detail != '' else ''}")
+        if not ok:
+            self.failures.append(what)
+        return ok
 
 
 def only_loopback():
@@ -76,6 +113,48 @@ def only_loopback():
         return sorted(os.listdir("/sys/class/net")) == ["lo"]
     except OSError:
         return False
+
+
+def reconnect(node):
+    """The LAN unplugged and plugged back (2026-12-24, nova2s reconnect contract): the fake is
+    stopped (SIGSTOP: it still listens, sends nothing, as an unplugged controller), then goes on
+    (SIGCONT). Both hardware components go to ERROR and so unconfigured, configuring them fails
+    while it is silent (and they stay unconfigured, never finalized), and once it sends again the
+    supervisor's order brings them back: the dashboard, then the arm to inactive."""
+    fake = int(os.environ["NOVA2S_FAKE_PID"])
+    unconfigured = ("unconfigured",)
+    os.kill(fake, signal.SIGSTOP)
+    try:
+        states = node.wait_hardware(
+            lambda s: s.get("nova2s") in unconfigured and s.get("nova2s_dashboard") in unconfigured, 10.0)
+        node.check("both components unconfigured after the stream fell silent",
+                   states.get("nova2s") in unconfigured and states.get("nova2s_dashboard") in unconfigured,
+                   states)
+        ok = node.hardware("nova2s_dashboard", True, 20.0)
+        node.check("the dashboard is not configured while the stream is silent", not ok)
+        ok = node.hardware("nova2s", False, 20.0)
+        node.check("the arm is not configured while the stream is silent", not ok)
+        states = node.hardware_states()
+        node.check("both still unconfigured (not finalized): they can be tried again",
+                   states.get("nova2s") in unconfigured and states.get("nova2s_dashboard") in unconfigured,
+                   states)
+    finally:
+        os.kill(fake, signal.SIGCONT)
+    node.check("the dashboard configured and activated again", node.hardware("nova2s_dashboard", True, 20.0))
+    node.check("the arm configured again, to inactive", node.hardware("nova2s", False, 20.0))
+    states = node.hardware_states()
+    node.check("dashboard active and arm inactive",
+               states.get("nova2s_dashboard") == "active" and states.get("nova2s") == "inactive", states)
+    node.check("the dashboard controller active", node.ensure_dashboard_controller_active())
+    s = node.wait_safety(lambda m: m.fresh and m.readable, 10.0)
+    node.check("safety_state fresh again", s is not None,
+               f"mode={s.robot_mode}" if s is not None else "none")
+    node.expect("read_input after the reconnect",
+                node.call(ReadSignal, CONTROLLER + "/read_input", ReadSignal.Request(terminal=1)).result,
+                DashboardResult.DONE)
+    node.expect("enable after the reconnect", node.power("enable"), DashboardResult.DONE)
+    node.check("the arm activates again on the new connection", node.arm(True))
+    node.check("and deactivates", node.arm(False))
 
 
 def main():
@@ -191,6 +270,8 @@ def main():
               f"{(s.tool_known, s.tool_index, list(s.tool_position_mm)) if s else None}")
         if not ok:
             node.failures.append("safety_state said a tool with a number that is not finite")
+
+        reconnect(node)
     except Exception as e:  # noqa: BLE001 - the check reports, never hides
         node.failures.append(str(e))
     print("FAILURES: " + ", ".join(node.failures) if node.failures else "ALL OK")
