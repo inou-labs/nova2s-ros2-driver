@@ -133,6 +133,7 @@ CallbackReturn Nova2sDashboard::on_init(const hardware_interface::HardwareInfo &
   collision_state_ = safety_state_ = feedback_age_ms_ = kNan;
   value_state_ = kNan;
   alarm_id_states_.fill(kNan);
+  tool_states_.fill(kNan);
   return CallbackReturn::SUCCESS;
 }
 
@@ -156,6 +157,9 @@ std::vector<hardware_interface::StateInterface> Nova2sDashboard::export_state_in
   out.emplace_back(g, "alarm_id_count", &alarm_id_count_state_);
   for (std::size_t i = 0; i < kMaxAlarmIds; ++i) {
     out.emplace_back(g, "alarm_id_" + std::to_string(i + 1), &alarm_id_states_[i]);
+  }
+  for (std::size_t i = 0; i < kToolStateCount; ++i) {
+    out.emplace_back(g, kToolStateNames[i], &tool_states_[i]);
   }
   return out;
 }
@@ -309,9 +313,20 @@ return_type Nova2sDashboard::read(const rclcpp::Time &, const rclcpp::Duration &
     error_status_ = f.error_status;
     collision_state_ = f.collision_state;
     safety_state_ = f.safety_state;
+    // All or none: a tool shown with one number missing would be a tool the controller is not using.
+    if (tool_and_load_finite(f)) {
+      tool_states_ = {
+        static_cast<double>(f.tool_index),
+        f.tool_position_mm[0], f.tool_position_mm[1], f.tool_position_mm[2],
+        f.tool_rotation_deg[0], f.tool_rotation_deg[1], f.tool_rotation_deg[2],
+        f.payload_mass_kg, f.payload_cog_mm[0], f.payload_cog_mm[1], f.payload_cog_mm[2]};
+    } else {
+      tool_states_.fill(kNan);
+    }
   } else {
     robot_mode_ = enable_status_ = running_status_ = error_status_ = kNan;
     collision_state_ = safety_state_ = kNan;
+    tool_states_.fill(kNan);
   }
   feedback_age_ms_ = age_ms;
   // Bytes thrown away since that packet (a broken one) start a new generation at once: the

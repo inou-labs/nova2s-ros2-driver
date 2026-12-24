@@ -53,6 +53,13 @@ std::vector<std::string> state_names()
   for (std::size_t i = 0; i < kMaxAlarmIds; ++i) {
     names.push_back("alarm_id_" + std::to_string(i + 1));
   }
+  // Nova2sDashboard's kToolStateNames, in its order (2026-12-24).
+  for (const char * n : {"tool_index", "tool_x_mm", "tool_y_mm", "tool_z_mm", "tool_rx_deg",
+      "tool_ry_deg", "tool_rz_deg", "payload_mass_kg", "payload_cog_x_mm", "payload_cog_y_mm",
+      "payload_cog_z_mm"})
+  {
+    names.push_back(n);
+  }
   return names;
 }
 const std::vector<std::string> kStates = state_names();
@@ -60,8 +67,12 @@ enum State : std::size_t
 {
   kRobotMode, kEnableStatus, kRunningStatus, kErrorStatus, kCollisionState, kSafetyState,
   kFeedbackAgeMs, kDone, kResult, kValue, kErrorId, kBusy, kAlarmIdsKnown, kAlarmIdCount,
-  kAlarmId1  // .. kAlarmId1 + kMaxAlarmIds - 1
+  kAlarmId1,  // .. kAlarmId1 + kMaxAlarmIds - 1
+  kToolIndex = kAlarmId1 + kMaxAlarmIds,
+  kToolXMm, kToolYMm, kToolZMm, kToolRxDeg, kToolRyDeg, kToolRzDeg,
+  kPayloadMassKg, kPayloadCogXMm, kPayloadCogYMm, kPayloadCogZMm,
 };
+constexpr std::size_t kToolStates = 11;  // kToolIndex .. kPayloadCogZMm
 
 bool bit_low(std::uint8_t raw, int bit) {return (raw & (1u << bit)) == 0;}
 }  // namespace
@@ -388,6 +399,22 @@ controller_interface::return_type DashboardController::update(
         m.alarm_ids_known = whole;
         if (!whole) {m.alarm_ids.clear();}
       }
+      // The tool and the load: shown only when fresh and every number is finite (and the
+      // index an int8). Otherwise all 0 and tool_known false. Nothing is decided by them.
+      bool tool_known = m.fresh;
+      for (std::size_t i = 0; tool_known && i < kToolStates; ++i) {
+        tool_known = std::isfinite(state(kToolIndex + i));
+      }
+      const double index = state(kToolIndex);
+      tool_known = tool_known && std::floor(index) == index && index >= -128.0 && index <= 127.0;
+      m.tool_known = tool_known;
+      m.tool_index = tool_known ? static_cast<std::int8_t>(index) : 0;
+      for (std::size_t i = 0; i < 3; ++i) {
+        m.tool_position_mm[i] = tool_known ? state(kToolXMm + i) : 0.0;
+        m.tool_rotation_deg[i] = tool_known ? state(kToolRxDeg + i) : 0.0;
+        m.payload_cog_mm[i] = tool_known ? state(kPayloadCogXMm + i) : 0.0;
+      }
+      m.payload_mass_kg = tool_known ? state(kPayloadMassKg) : 0.0;
       safety_->unlockAndPublish();
       last_published_ = time;
       published_once_ = true;

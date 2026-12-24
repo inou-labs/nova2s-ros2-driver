@@ -126,6 +126,12 @@ void FakeNova2s::set_alarm_ids(const std::vector<int> & ids)
   alarm_ids_ = ids;
 }
 
+void FakeNova2s::set_tool(const Tool & tool)
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  tool_ = tool;
+}
+
 void FakeNova2s::set_error_id_reply(const std::string & inner)
 {
   std::lock_guard<std::mutex> lock(mutex_);
@@ -412,6 +418,11 @@ void FakeNova2s::accept_feedback()
       f.error_status = alarm_ ? 1 : 0;
       f.robot_type = static_cast<std::uint8_t>(knobs.robot_type.load());
       f.current_command_id = current_id_;
+      f.tool_index = tool_.index;
+      f.tool_position_mm = tool_.position_mm;
+      f.tool_rotation_deg = tool_.rotation_deg;
+      f.payload_mass_kg = tool_.payload_mass_kg;
+      f.payload_cog_mm = tool_.payload_cog_mm;
       clients = feedback_clients_;
     }
     encode_feedback(f, packet);

@@ -253,6 +253,45 @@ TEST_F(DashboardTest, PublishesTheSafetyStateAsItCame)
   EXPECT_LT(state_of("feedback_age_ms"), 50.0);
 }
 
+TEST_F(DashboardTest, SaysTheToolAndTheLoadFromThePacket)
+{
+  FakeNova2s::Tool tool;
+  tool.index = 2;
+  tool.position_mm = {1.5, -2.25, 120.0};
+  tool.rotation_deg = {10.5, -20.25, 90.0};
+  tool.payload_mass_kg = 0.75;
+  tool.payload_cog_mm = {4.5, -5.25, 35.0};
+  fake.set_tool(tool);
+  ASSERT_TRUE(bring_up());
+  std::this_thread::sleep_for(50ms);
+  cycle();
+  EXPECT_EQ(state_of("tool_index"), 2.0);
+  EXPECT_EQ(state_of("tool_x_mm"), 1.5);
+  EXPECT_EQ(state_of("tool_y_mm"), -2.25);
+  EXPECT_EQ(state_of("tool_z_mm"), 120.0);
+  EXPECT_EQ(state_of("tool_rx_deg"), 10.5);
+  EXPECT_EQ(state_of("tool_ry_deg"), -20.25);
+  EXPECT_EQ(state_of("tool_rz_deg"), 90.0);
+  EXPECT_EQ(state_of("payload_mass_kg"), 0.75);
+  EXPECT_EQ(state_of("payload_cog_x_mm"), 4.5);
+  EXPECT_EQ(state_of("payload_cog_y_mm"), -5.25);
+  EXPECT_EQ(state_of("payload_cog_z_mm"), 35.0);
+}
+
+TEST_F(DashboardTest, AToolNumberThatIsNotFiniteSaysNoneOfThem)
+{
+  FakeNova2s::Tool tool;
+  tool.payload_cog_mm[1] = std::nan("");
+  fake.set_tool(tool);
+  ASSERT_TRUE(bring_up());
+  std::this_thread::sleep_for(50ms);
+  cycle();
+  EXPECT_EQ(state_of("robot_mode"), 5.0);  // the packet itself still counts
+  for (const char * n : kToolStateNames) {
+    EXPECT_TRUE(std::isnan(state_of(n))) << n;
+  }
+}
+
 TEST_F(DashboardTest, AStaleStreamReadsAsNothing)
 {
   ASSERT_TRUE(bring_up());
@@ -261,6 +300,9 @@ TEST_F(DashboardTest, AStaleStreamReadsAsNothing)
   cycle();
   EXPECT_TRUE(std::isnan(state_of("robot_mode")));
   EXPECT_TRUE(std::isnan(state_of("safety_state")));
+  for (const char * n : kToolStateNames) {
+    EXPECT_TRUE(std::isnan(state_of(n))) << n;
+  }
 }
 
 TEST_F(DashboardTest, EnablesADisabledArmAndSaysSoFromThePacket)

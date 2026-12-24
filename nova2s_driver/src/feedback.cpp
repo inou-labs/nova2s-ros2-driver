@@ -86,7 +86,26 @@ std::optional<Feedback> decode_feedback(
   f.collision_state = at<std::uint8_t>(bytes, feedback_at::kCollisionState);
   f.safety_state = at<std::uint8_t>(bytes, feedback_at::kSafetyState);
   f.current_command_id = at<std::uint64_t>(bytes, feedback_at::kCurrentCommandId);
+  f.tool_index = at<std::int8_t>(bytes, feedback_at::kToolIndex);
+  for (std::size_t i = 0; i < 3; ++i) {
+    f.tool_position_mm[i] = at<double>(bytes, feedback_at::kToolValue + 8 * i);
+    f.tool_rotation_deg[i] = at<double>(bytes, feedback_at::kToolValue + 8 * (3 + i));
+    f.payload_cog_mm[i] = at<double>(bytes, feedback_at::kCenter + 8 * i);
+  }
+  f.payload_mass_kg = at<double>(bytes, feedback_at::kLoad);
   return f;
+}
+
+bool tool_and_load_finite(const Feedback & f)
+{
+  for (std::size_t i = 0; i < 3; ++i) {
+    if (!std::isfinite(f.tool_position_mm[i]) || !std::isfinite(f.tool_rotation_deg[i]) ||
+      !std::isfinite(f.payload_cog_mm[i]))
+    {
+      return false;
+    }
+  }
+  return std::isfinite(f.payload_mass_kg);
 }
 
 std::ptrdiff_t find_feedback(const std::uint8_t * bytes, std::size_t size)
@@ -119,6 +138,13 @@ void encode_feedback(const Feedback & f, std::uint8_t * out)
   put<std::uint8_t>(out, feedback_at::kCollisionState, f.collision_state);
   put<std::uint8_t>(out, feedback_at::kSafetyState, f.safety_state);
   put<std::uint64_t>(out, feedback_at::kCurrentCommandId, f.current_command_id);
+  put<std::int8_t>(out, feedback_at::kToolIndex, f.tool_index);
+  for (std::size_t i = 0; i < 3; ++i) {
+    put<double>(out, feedback_at::kToolValue + 8 * i, f.tool_position_mm[i]);
+    put<double>(out, feedback_at::kToolValue + 8 * (3 + i), f.tool_rotation_deg[i]);
+    put<double>(out, feedback_at::kCenter + 8 * i, f.payload_cog_mm[i]);
+  }
+  put<double>(out, feedback_at::kLoad, f.payload_mass_kg);
 }
 
 }  // namespace nova2s_driver

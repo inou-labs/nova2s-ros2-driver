@@ -87,6 +87,19 @@ public:
   // GetErrorID()'s text between the braces, whatever the alarm; "" goes back to the above.
   void set_error_id_reply(const std::string & inner);
   bool output(int terminal) const;
+  // The tool and the load the packets say (Tool, Tool[6], Load, CenterX/Y/Z), as set at a
+  // pendant. Defaults: tool 1 at (1.5, -2.25, 120) mm, rotated (10.5, -20.25, 90) deg;
+  // 0.75 kg at (4.5, -5.25, 35) mm (every part different, so a swap shows). A NaN in any of
+  // them is sent as it is.
+  struct Tool
+  {
+    std::int8_t index = 1;
+    std::array<double, 3> position_mm{1.5, -2.25, 120.0};
+    std::array<double, 3> rotation_deg{10.5, -20.25, 90.0};
+    double payload_mass_kg = 0.75;
+    std::array<double, 3> payload_cog_mm{4.5, -5.25, 35.0};
+  };
+  void set_tool(const Tool & tool);
 
   std::vector<std::string> sentences() const;
   std::size_t count(const std::string & name) const;  // sentences starting with name + "("
@@ -136,6 +149,7 @@ private:
   std::array<bool, 17> outputs_{};  // 1-based
   std::array<bool, 17> inputs_{};
   std::vector<int> alarm_ids_{22};
+  Tool tool_;
   std::string error_id_reply_;
   int servoj_answered_ = 0;
   std::vector<std::string> sentences_;
