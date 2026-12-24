@@ -179,6 +179,19 @@ TEST_F(ReconnectTest, AReadOnlyArmRidesOutAGapLongerThanStaleAfterMs)
   EXPECT_TRUE(fake->sentences().empty());
 }
 
+TEST_F(ReconnectTest, ActivatedInAGapTheOldPositionIsNotShown)
+{
+  make_arm(read_only_params(dp, fp), false);
+  ASSERT_EQ(arm->on_configure(state), CallbackReturn::SUCCESS);
+  fake->knobs.feedback_paused = true;
+  std::this_thread::sleep_for(200ms);
+  ASSERT_EQ(arm->on_activate(state), CallbackReturn::SUCCESS);
+  EXPECT_TRUE(std::isnan(value_of(arm_states, "joint1/position")));
+  fake->knobs.feedback_paused = false;
+  EXPECT_EQ(read_for(100ms, [this] {return arm_read();}), return_type::OK) << arm->fault();
+  EXPECT_FALSE(std::isnan(value_of(arm_states, "joint1/position")));
+}
+
 TEST_F(ReconnectTest, AnInactiveCommandingArmRidesOutTheGapAndAnActiveOneDoesNot)
 {
   make_arm(commanding_params(dp, fp), true);

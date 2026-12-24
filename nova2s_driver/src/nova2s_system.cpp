@@ -276,6 +276,11 @@ CallbackReturn Nova2sSystem::on_activate(const rclcpp_lifecycle::State &)
   }
   position_states_rad_ = to_urdf_rad(sample->feedback.q_actual_deg);
   velocity_states_rad_s_ = to_urdf_rad(sample->feedback.qd_actual_deg_s);
+  // Believed (idle_stale_after_ms) but older than stale_after_ms: not shown as the present
+  // position, as read() does (Codex, on #13, round 2).
+  if (Clock::now() - sample->received_at > std::chrono::milliseconds(config_.stale_after_ms)) {
+    forget_the_state();
+  }
 
   if (config_.read_only) {
     active_ = true;
