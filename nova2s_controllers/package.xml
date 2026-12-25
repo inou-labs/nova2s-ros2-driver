@@ -16,6 +16,7 @@
   <depend>rclcpp_lifecycle</depend>
   <depend>realtime_tools</depend>
   <!-- For tools/check-dashboard-services.sh (CI), not for the plugin. -->
+  <test_depend>ament_cmake_gtest</test_depend>
   <test_depend>controller_manager</test_depend>
   <test_depend>controller_manager_msgs</test_depend>
   <test_depend>nova2s_driver</test_depend>

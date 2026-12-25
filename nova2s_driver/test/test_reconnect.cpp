@@ -17,6 +17,7 @@
 #include "description.hpp"
 #include "fake_nova2s.hpp"
 #include "hardware_interface/component_parser.hpp"
+#include "nova2s_driver/arm_fault.hpp"
 #include "nova2s_driver/nova2s_dashboard.hpp"
 #include "nova2s_driver/nova2s_system.hpp"
 
@@ -58,6 +59,17 @@ double value_of(const std::vector<hardware_interface::StateInterface> & states,
     if (s.get_name() == name) {return s.get_value();}
   }
   return NAN;
+}
+
+ArmFaultKind kind_of(int dashboard_port)
+{
+  return static_cast<ArmFaultKind>(
+    arm_fault_for("127.0.0.1", static_cast<std::uint16_t>(dashboard_port))->kind.load());
+}
+
+bool stop_unconfirmed_of(int dashboard_port)
+{
+  return arm_fault_for("127.0.0.1", static_cast<std::uint16_t>(dashboard_port))->stop_unconfirmed;
 }
 
 double ms_since(std::chrono::steady_clock::time_point t)
@@ -269,7 +281,16 @@ TEST_F(ReconnectTest, TheArmAndTheDashboardConfigureAgainOnceTheControllerIsBack
   fake->set_q_deg({11, 21, 31, 41, 51, 61});
   ASSERT_EQ(dashboard->on_configure(state), CallbackReturn::SUCCESS);
   ASSERT_EQ(dashboard->on_activate(state), CallbackReturn::SUCCESS);
+  // The dashboard, back first, says why the arm hardware went (2026-12-25): the supervisor
+  // reconnects the arm on this alone. A failed configure of the arm did not clear it.
+  ASSERT_EQ(dashboard_read(), return_type::OK);
+  EXPECT_EQ(
+    value_of(dashboard_states, "nova2s_dashboard/arm_fault_kind"),
+    static_cast<double>(ArmFaultKind::kCommunication));
+  EXPECT_EQ(value_of(dashboard_states, "nova2s_dashboard/arm_stop_unconfirmed"), 0.0);
   ASSERT_EQ(arm->on_configure(state), CallbackReturn::SUCCESS);
+  ASSERT_EQ(dashboard_read(), return_type::OK);
+  EXPECT_EQ(value_of(dashboard_states, "nova2s_dashboard/arm_fault_kind"), 0.0);
   ASSERT_EQ(read_for(100ms, [this] {return arm->read(time, period);}), return_type::OK)
     << arm->fault();
   ASSERT_EQ(read_for(100ms, [this] {return dashboard_read();}), return_type::OK);
@@ -336,13 +357,124 @@ TEST_F(ReconnectTest, LostWhileServoingTheArmComesBackInactiveAndSendsNothingOfB
   ASSERT_EQ(arm->on_error(state), CallbackReturn::SUCCESS);  // Stop() cannot be sent nor seen
   EXPECT_TRUE(std::isnan(value_of(arm_states, "joint1/position")));
   EXPECT_EQ(arm->on_configure(state), CallbackReturn::FAILURE);
+  // A lost connection, and the stop it asked for not confirmed: both said (2026-12-25).
+  EXPECT_EQ(kind_of(dp), ArmFaultKind::kCommunication);
+  EXPECT_TRUE(stop_unconfirmed_of(dp));
 
   fake.emplace(dp, fp);
   ASSERT_EQ(arm->on_configure(state), CallbackReturn::SUCCESS);  // inactive, as the supervisor leaves it
+  EXPECT_EQ(kind_of(dp), ArmFaultKind::kNone);
+  EXPECT_FALSE(stop_unconfirmed_of(dp));
   ASSERT_EQ(read_for(200ms, [this] {return arm->read(time, period);}), return_type::OK)
     << arm->fault();
   EXPECT_FALSE(std::isnan(value_of(arm_states, "joint1/position")));
   std::this_thread::sleep_for(100ms);
   expect_only_probes(*fake);
   EXPECT_EQ(fake->count("ServoJ"), 0u);
+}
+
+// --- what the arm hardware faulted for (2026-12-25, nova2s fault-kind contract) ---
+
+// An alarm while servoing: the kind is ALARM, not COMMUNICATION, and stays so while the arm is
+// down, so the supervisor leaves it to a person. The dashboard shows it with the feedback fresh.
+TEST_F(ReconnectTest, AnAlarmWhileServoingIsSaidAsAnAlarm)
+{
+  make_dashboard();
+  ASSERT_EQ(dashboard->on_configure(state), CallbackReturn::SUCCESS);
+  ASSERT_EQ(dashboard->on_activate(state), CallbackReturn::SUCCESS);
+  make_arm(commanding_params(dp, fp), true);
+  ASSERT_EQ(arm->on_configure(state), CallbackReturn::SUCCESS);
+  ASSERT_EQ(arm->on_activate(state), CallbackReturn::SUCCESS);
+  for (auto & c : arm_commands) {(void)c.set_value(value_of(arm_states, c.get_prefix_name() + "/position"));}
+  ASSERT_EQ(read_for(100ms, [this] {return arm_read();}), return_type::OK) << arm->fault();
+  EXPECT_EQ(kind_of(dp), ArmFaultKind::kNone);
+  fake->raise_alarm();
+  EXPECT_EQ(read_for(500ms, [this] {return arm_read();}), return_type::ERROR);
+  ASSERT_EQ(arm->on_error(state), CallbackReturn::SUCCESS);
+  EXPECT_EQ(kind_of(dp), ArmFaultKind::kAlarm) << arm->fault();
+  ASSERT_EQ(dashboard_read(), return_type::OK);
+  EXPECT_EQ(
+    value_of(dashboard_states, "nova2s_dashboard/arm_fault_kind"),
+    static_cast<double>(ArmFaultKind::kAlarm));
+  // The first kind is kept: the stream lost afterwards does not make it COMMUNICATION.
+  fake.reset();
+  EXPECT_EQ(arm->on_configure(state), CallbackReturn::FAILURE);
+  EXPECT_EQ(kind_of(dp), ArmFaultKind::kAlarm);
+}
+
+// The controller stops answering ServoJ (the port up, 30004 still coming): COMMUNICATION.
+TEST_F(ReconnectTest, AServoJLeftUnansweredIsSaidAsCommunication)
+{
+  make_arm(commanding_params(dp, fp), true);
+  ASSERT_EQ(arm->on_configure(state), CallbackReturn::SUCCESS);
+  ASSERT_EQ(arm->on_activate(state), CallbackReturn::SUCCESS);
+  fake->knobs.swallow_servoj_after = 0;
+  const auto began = std::chrono::steady_clock::now();
+  auto ramp = [this, began] {
+      const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+      (void)arm_commands[0].set_value(std::min(5.0, 20.0 * t) * M_PI / 180.0);
+      for (std::size_t i = 1; i < arm_commands.size(); ++i) {(void)arm_commands[i].set_value(0.0);}
+      return arm_read();
+    };
+  EXPECT_EQ(read_for(2000ms, ramp), return_type::ERROR);
+  ASSERT_EQ(arm->on_error(state), CallbackReturn::SUCCESS);
+  EXPECT_EQ(kind_of(dp), ArmFaultKind::kCommunication) << arm->fault();
+}
+
+// A ServoJ refused by the controller is not a lost connection: OTHER.
+TEST_F(ReconnectTest, AServoJRefusedIsNotSaidAsCommunication)
+{
+  make_arm(commanding_params(dp, fp), true);
+  ASSERT_EQ(arm->on_configure(state), CallbackReturn::SUCCESS);
+  ASSERT_EQ(arm->on_activate(state), CallbackReturn::SUCCESS);
+  fake->knobs.servoj_error_id = -1;
+  const auto began = std::chrono::steady_clock::now();
+  auto ramp = [this, began] {
+      const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+      (void)arm_commands[0].set_value(std::min(5.0, 20.0 * t) * M_PI / 180.0);
+      for (std::size_t i = 1; i < arm_commands.size(); ++i) {(void)arm_commands[i].set_value(0.0);}
+      return arm_read();
+    };
+  EXPECT_EQ(read_for(2000ms, ramp), return_type::ERROR);
+  ASSERT_EQ(arm->on_error(state), CallbackReturn::SUCCESS);
+  EXPECT_EQ(kind_of(dp), ArmFaultKind::kOther) << arm->fault();
+}
+
+// ServoJ left unanswered, then Stop() refused: the controller was heard after the stop, so this is
+// not a lost connection but a stop not confirmed with the link up (Claude stand-in, on the
+// fault-kind change): STOP_UNCONFIRMED, which the supervisor leaves to a person.
+TEST_F(ReconnectTest, AStopNotConfirmedWithTheLinkUpIsNotSaidAsCommunication)
+{
+  make_arm(commanding_params(dp, fp), true);
+  ASSERT_EQ(arm->on_configure(state), CallbackReturn::SUCCESS);
+  ASSERT_EQ(arm->on_activate(state), CallbackReturn::SUCCESS);
+  fake->knobs.swallow_servoj_after = 0;
+  fake->knobs.stop_error_id = -1;
+  const auto began = std::chrono::steady_clock::now();
+  auto ramp = [this, began] {
+      const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+      (void)arm_commands[0].set_value(std::min(5.0, 20.0 * t) * M_PI / 180.0);
+      for (std::size_t i = 1; i < arm_commands.size(); ++i) {(void)arm_commands[i].set_value(0.0);}
+      return arm_read();
+    };
+  EXPECT_EQ(read_for(2000ms, ramp), return_type::ERROR);
+  ASSERT_EQ(arm->on_error(state), CallbackReturn::SUCCESS);
+  EXPECT_EQ(kind_of(dp), ArmFaultKind::kStopUnconfirmed) << arm->fault();
+  EXPECT_TRUE(stop_unconfirmed_of(dp));
+}
+
+// The record's numbers are SafetyState's (the dashboard controller copies the number as it is).
+TEST(ArmFaultRecord, KeepsTheFirstKindAndRaisesALinkUpStopOverCommunicationOnly)
+{
+  ArmFaultRecord r;
+  r.note(ArmFaultKind::kCommunication);
+  r.note(ArmFaultKind::kAlarm);
+  EXPECT_EQ(r.kind.load(), static_cast<std::uint8_t>(ArmFaultKind::kCommunication));
+  r.stop_unconfirmed_with_the_link_up();
+  EXPECT_EQ(r.kind.load(), static_cast<std::uint8_t>(ArmFaultKind::kStopUnconfirmed));
+  EXPECT_TRUE(r.stop_unconfirmed);
+  r.clear();
+  r.note(ArmFaultKind::kCollision);
+  r.stop_unconfirmed_with_the_link_up();
+  EXPECT_EQ(r.kind.load(), static_cast<std::uint8_t>(ArmFaultKind::kCollision));
 }

@@ -33,6 +33,14 @@ install(TARGETS ${PROJECT_NAME}
   RUNTIME DESTINATION bin)
 install(DIRECTORY include/ DESTINATION include)
 
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  find_package(nova2s_driver REQUIRED)
+  # The driver's fault kinds are SafetyState's numbers (checked when it compiles).
+  ament_add_gtest(test_arm_fault_numbers test/test_arm_fault_numbers.cpp)
+  ament_target_dependencies(test_arm_fault_numbers nova2s_driver nova2s_msgs)
+endif()
+
 ament_export_targets(export_${PROJECT_NAME} HAS_LIBRARY_TARGET)
 ament_export_dependencies(controller_interface hardware_interface nova2s_msgs rclcpp
   rclcpp_lifecycle realtime_tools)

@@ -23,6 +23,7 @@
 #include <utility>
 #include <vector>
 
+#include "nova2s_driver/arm_fault.hpp"
 #include "nova2s_driver/config.hpp"
 #include "nova2s_driver/dashboard_link.hpp"
 #include "nova2s_driver/feedback_reader.hpp"
@@ -68,7 +69,10 @@ public:
     before_last_check_for_test_ = std::move(f);
   }
   // For the tests: a fault as read() or the servo thread raises one.
-  void raise_fault_for_test(const std::string & why) {raise_fault(why, true);}
+  void raise_fault_for_test(const std::string & why, ArmFaultKind kind = ArmFaultKind::kOther)
+  {
+    raise_fault(why, true, kind);
+  }
 
 private:
   // Controller order (J1..J6, degrees) <-> URDF order (radians).
@@ -77,7 +81,12 @@ private:
 
   void servo_loop();
   void forget_the_state();
-  void raise_fault(const std::string & why, bool send_stop);
+  // `kind` goes to the process's record for the dashboard to show (arm_fault.hpp): the first
+  // fault's kind is kept, as fault_ keeps its reason.
+  void raise_fault(const std::string & why, bool send_stop, ArmFaultKind kind);
+  // The stop was not confirmed: latched here and in the record. `link_up`: a reply to Stop() came,
+  // or a packet after it; the record then says STOP_UNCONFIRMED, not COMMUNICATION.
+  void note_stop_unconfirmed(bool link_up);
   // Sends Stop() and watches 30004 until the arm is at rest. True only when Stop() was
   // accepted AND the arm was then SEEN at rest in two packets that came after the reply.
   bool stop_and_watch(const std::string & because);
@@ -88,8 +97,10 @@ private:
   // believed while `commanding` (active and not read_only) or when `strict_age`, and one older
   // than idle_stale_after_ms is never (2026-12-24, nova2s reconnect contract). Only while
   // `commanding` are alarms, collisions and modes judged too.
+  // `kind`, when given, is set to what the reason is (kNone when "").
   std::string judge_feedback(
-    const FeedbackSample & sample, bool commanding, bool strict_age = false) const;
+    const FeedbackSample & sample, bool commanding, bool strict_age = false,
+    ArmFaultKind * kind = nullptr) const;
   // One call on the shared command port, holding its mutex for the call only.
   DashboardLink::Result call(const std::string & command, int timeout_ms);
   // A ServoJ, recorded for the dashboard's at-rest rule in the same hold of the mutex
@@ -131,6 +142,7 @@ private:
   // A Stop() that was refused, or after which the arm was not seen at rest. Latched: the
   // hardware is not activated again until it is configured again (Codex, on #3).
   std::atomic<bool> stop_unconfirmed_{false};
+  std::shared_ptr<ArmFaultRecord> arm_fault_;  // set in on_init, for this robot_ip
 
   mutable std::mutex mutex_;
   // The servo thread waits on it between ticks and a fault wakes it. Per instance, with

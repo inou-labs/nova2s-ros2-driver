@@ -24,6 +24,7 @@ add_library(${PROJECT_NAME} SHARED
   src/config.cpp
   src/nova2s_system.cpp
   src/shared_link.cpp
+  src/arm_fault.cpp
   src/nova2s_dashboard.cpp
 )
 target_include_directories(${PROJECT_NAME} PUBLIC

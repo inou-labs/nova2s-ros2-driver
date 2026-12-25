@@ -65,6 +65,10 @@
 `tool_rotation_deg`（回転の順はベンダが公開していない）・`payload_mass_kg`・`payload_cog_mm` が、コントローラが使っている値を言う。
 `fresh` が false か、ハードウェアの状態インタフェースのどれかが有限でない（番号が int8 でない）なら false で、ほかは 0。
 表示だけで、このコントローラも使う側も、これで何も決めない。オフセットは**実機で未確認**（`docs/nova2s-driver-design.md` §4 (g3)）。
+腕の故障の種類（2026-12-25）：`arm_fault_kind`（`ARM_FAULT_*`）・`arm_stop_unconfirmed` は、同じコントローラの腕のハードウェアが
+最後に落ちた理由（`nova2s_driver/README.md`「故障の種類」）。`fresh` によらず出す。名前の無い数は `ARM_FAULT_OTHER`。監督ノードは
+これが `ARM_FAULT_COMMUNICATION` のときだけ腕のハードウェアを自動で戻す。
+
 欄を足したので `SafetyState` の型が変わった。購読する側（Studio の監督ノードなど）は、このメッセージ定義で建て直すこと（古い定義のままでは型が合わず受け取れない）。
 
 ## 端から端までの確かめ（機械なし）

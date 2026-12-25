@@ -64,6 +64,7 @@
 #include <vector>
 
 #include "hardware_interface/system_interface.hpp"
+#include "nova2s_driver/arm_fault.hpp"
 #include "nova2s_driver/config.hpp"
 #include "nova2s_driver/feedback_reader.hpp"
 #include "nova2s_driver/shared_link.hpp"
@@ -266,6 +267,11 @@ private:
   double alarm_ids_known_state_ = 0, alarm_id_count_state_ = 0;
   std::array<double, kMaxAlarmIds> alarm_id_states_{};
   std::array<double, kToolStateCount> tool_states_{};  // in kToolStateNames' order
+  // What the arm hardware at the same address last faulted for (arm_fault.hpp), copied by
+  // read() whatever the feedback: ArmFaultKind's number, and 0/1 (2026-12-25).
+  double arm_fault_kind_state_ = 0, arm_stop_unconfirmed_state_ = 0;
+  std::shared_ptr<ArmFaultRecord> arm_fault_;  // set in on_init
+  void copy_the_arm_fault();
 
   double last_seq_seen_ = 0.0;  // write() only
 
