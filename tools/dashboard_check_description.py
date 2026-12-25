@@ -43,7 +43,7 @@ if "--without-alarm-ids" not in sys.argv[3:]:
     states += ["alarm_ids_known", "alarm_id_count"] + [f"alarm_id_{i}" for i in range(1, 33)]
     states += ["tool_index", "tool_x_mm", "tool_y_mm", "tool_z_mm", "tool_rx_deg", "tool_ry_deg",
                "tool_rz_deg", "payload_mass_kg", "payload_cog_x_mm", "payload_cog_y_mm",
-               "payload_cog_z_mm"]
+               "payload_cog_z_mm", "arm_fault_kind", "arm_stop_unconfirmed"]
 gpio = ('<gpio name="nova2s_dashboard">'
         + "".join(f'<command_interface name="{n}"/>' for n in commands)
         + "".join(f'<state_interface name="{n}"/>' for n in states) + '</gpio>')

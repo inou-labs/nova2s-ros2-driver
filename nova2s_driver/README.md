@@ -88,6 +88,7 @@ DobotStudio Pro、Inou Robot Studio の `nova2s` アダプタ、Dobot の ROS �
 | state | `alarm_id_count` | 番号の数（0〜32）。`alarm_ids_known` が 0 なら 0 |
 | state | `alarm_id_1`〜`alarm_id_32` | 応答の順（制御器の分、続いて各関節のサーボの分）の番号。重複も残す。数より後ろは NaN |
 | state | `tool_index`・`tool_x_mm`・`tool_y_mm`・`tool_z_mm`・`tool_rx_deg`・`tool_ry_deg`・`tool_rz_deg`・`payload_mass_kg`・`payload_cog_x_mm`・`payload_cog_y_mm`・`payload_cog_z_mm` | コントローラが使っているツールと荷重（30004 の `Tool` 1013・`Tool[6]` 1248・`Load` 1168・`CenterX/Y/Z` 1176、**実機で未確認**）。表示だけ。パケットが古いか、1つでも有限でなければ全部 NaN |
+| state | `arm_fault_kind`・`arm_stop_unconfirmed` | 同じコントローラ（`robot_ip`・`dashboard_port`）の腕のハードウェアが最後に落ちた理由（2026-12-25）。30004 によらず毎周期写す。種類は SafetyState の `ARM_FAULT_*` の数（0 なし・1 通信断・2 アラーム・3 衝突・4 モード・5 止めた後の静止の未確認・6 その他）、`arm_stop_unconfirmed` は 0/1。下の「故障の種類」 |
 
 要求の扱い：
 - 要求は1つずつ。前の要求が終わる前に来た要求は待たせず、断る（`request_busy`）。
@@ -170,6 +171,25 @@ ros2 launch grinding_arm_server_bridge nova2s_with_arm_server.launch.py \
 - 偽のコントローラで確かめたこと：`test/test_reconnect.cpp`（偽物を消す・黙らせる → ERROR → 失敗する configure → 戻す → configure・activate）と、
   `tools/check_dashboard_services.py` の最後（本物の controller manager の上で、偽物を SIGSTOP → 両方 unconfigured → 失敗 → SIGCONT → 戻る）。
   **実機では確かめていない。**
+
+## 故障の種類（2026-12-25）
+
+- 腕のハードウェアは、ERROR にした最初の理由の種類を、同じプロセスの記録（`robot_ip`・`dashboard_port` ごと。プロセスが
+  終わるまで残り、腕とダッシュボードが接続を離しても消えない。`arm_fault.hpp`）に書く。止めた後に静止を見られなかったこと
+  （`arm_stop_unconfirmed`）も別に書く。腕のハードウェアの `on_configure` が成功したら両方を消す（失敗した configure では消さない）。
+  - 通信断（1）：30004 のパケットが無い・古い、ServoJ に答えが無い（時間切れ）、指令のポートが何も言わずに閉じた・つながっていない。
+    理由を言って閉じたら、TCP/IP モードでないならモード（4）、ほかはその他（6）。
+  - アラーム（2）・衝突（3）・モード（4、指令中に Enable/Running を出た）・止めた後の静止の未確認（5、取り消しで止めた後）・
+    その他（6：ServoJ の拒否・読めない答え・番号の飛び・controller manager の書き込みが止まった）。
+  - 止めた後に静止を見られず、そのときコントローラの声（Stop() への何かの答え、その後のパケット）があれば、最初に通信断と
+    書いていても止めた後の静止の未確認（5）に上げる（つながったままの未確認は、人に任せる）。何も聞こえなければ通信断のまま
+    `arm_stop_unconfirmed`（LAN 断の間に動いていた腕：Stop() は届かない）。
+  - 記録は `robot_ip`・`dashboard_port` ごとに1つ。同じコントローラに腕のハードウェアを2つ置くと混ざる（今の構成は1つ）。
+- ダッシュボードのハードウェアがそれを state interface で出し、ダッシュボードのコントローラが SafetyState の `arm_fault_kind`・
+  `arm_stop_unconfirmed` に載せる（`fresh` によらない。名前の無い数は OTHER）。ダッシュボードは腕より先に戻せるので、
+  監督ノードはダッシュボードを戻した後にこれを読み、**通信断のときだけ**腕のハードウェアを自動で戻す（それ以外は人）。
+- 変わった振る舞い：指令中に 30004 が古くなったときは、古いパケットがアラームを言っていても通信断として扱い、Stop() を送る
+  （前は古いパケットのアラームを見て送らなかった）。
 
 ## テスト（機械なし）
 

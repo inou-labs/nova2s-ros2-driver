@@ -60,6 +60,9 @@ std::vector<std::string> state_names()
   {
     names.push_back(n);
   }
+  // Nova2sDashboard's copy of the arm hardware's last fault (2026-12-25).
+  names.push_back("arm_fault_kind");
+  names.push_back("arm_stop_unconfirmed");
   return names;
 }
 const std::vector<std::string> kStates = state_names();
@@ -71,6 +74,7 @@ enum State : std::size_t
   kToolIndex = kAlarmId1 + kMaxAlarmIds,
   kToolXMm, kToolYMm, kToolZMm, kToolRxDeg, kToolRyDeg, kToolRzDeg,
   kPayloadMassKg, kPayloadCogXMm, kPayloadCogYMm, kPayloadCogZMm,
+  kArmFaultKind, kArmStopUnconfirmed,
 };
 constexpr std::size_t kToolStates = 11;  // kToolIndex .. kPayloadCogZMm
 
@@ -415,6 +419,12 @@ controller_interface::return_type DashboardController::update(
         m.payload_cog_mm[i] = tool_known ? state(kPayloadCogXMm + i) : 0.0;
       }
       m.payload_mass_kg = tool_known ? state(kPayloadMassKg) : 0.0;
+      // Whatever the feedback. A number this message does not name is OTHER, never NONE.
+      const double fault = state(kArmFaultKind);
+      m.arm_fault_kind = std::isfinite(fault) && std::floor(fault) == fault && fault >= 0.0 &&
+        fault <= nova2s_msgs::msg::SafetyState::ARM_FAULT_OTHER ?
+        static_cast<std::uint8_t>(fault) : nova2s_msgs::msg::SafetyState::ARM_FAULT_OTHER;
+      m.arm_stop_unconfirmed = state(kArmStopUnconfirmed) != 0.0;
       safety_->unlockAndPublish();
       last_published_ = time;
       published_once_ = true;

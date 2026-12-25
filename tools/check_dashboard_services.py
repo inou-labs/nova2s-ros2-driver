@@ -141,7 +141,16 @@ def reconnect(node):
     finally:
         os.kill(fake, signal.SIGCONT)
     node.check("the dashboard configured and activated again", node.hardware("nova2s_dashboard", True, 20.0))
+    # Back first, the dashboard says why the arm went (2026-12-25): a lost connection, which is
+    # the one case the supervisor reconnects the arm by itself.
+    node.check("the dashboard controller active before the arm", node.ensure_dashboard_controller_active())
+    s = node.wait_safety(lambda m: m.arm_fault_kind != SafetyState.ARM_FAULT_NONE, 10.0)
+    node.check("safety_state says the arm went for a lost connection",
+               s is not None and s.arm_fault_kind == SafetyState.ARM_FAULT_COMMUNICATION,
+               f"arm_fault_kind={s.arm_fault_kind}" if s is not None else "none")
     node.check("the arm configured again, to inactive", node.hardware("nova2s", False, 20.0))
+    s = node.wait_safety(lambda m: m.arm_fault_kind == SafetyState.ARM_FAULT_NONE, 10.0)
+    node.check("and the kind is cleared once the arm is configured", s is not None)
     states = node.hardware_states()
     node.check("dashboard active and arm inactive",
                states.get("nova2s_dashboard") == "active" and states.get("nova2s") == "inactive", states)

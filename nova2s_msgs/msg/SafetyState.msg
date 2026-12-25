@@ -47,3 +47,24 @@ float64[3] tool_rotation_deg
 float64 payload_mass_kg
 # CenterX/Y/Z: the load's centre of gravity, mm.
 float64[3] payload_cog_mm
+# What the arm hardware (Nova2sSystem) at the same controller address last faulted for, kept in
+# the driver's process from the fault until the arm hardware is configured again (2026-12-25).
+# Not from 30004: set whatever `fresh` says. The supervisor reconnects a lost arm hardware by
+# itself only when it says COMMUNICATION; anything else is left to a person.
+uint8 ARM_FAULT_NONE=0
+# 30004 lost or older than its limit, a ServoJ unanswered, or the command port closed (or not
+# connected) with nothing said.
+uint8 ARM_FAULT_COMMUNICATION=1
+uint8 ARM_FAULT_ALARM=2
+uint8 ARM_FAULT_COLLISION=3
+# The controller left Enable/Running while the driver was commanding it, or closed the command
+# port saying it is out of TCP/IP mode.
+uint8 ARM_FAULT_MODE=4
+# A stop not confirmed while the controller was still heard (a reply to Stop(), or a packet after
+# it): from a cancelled goal, or after a fault first said as COMMUNICATION (it then becomes this).
+uint8 ARM_FAULT_STOP_UNCONFIRMED=5
+uint8 ARM_FAULT_OTHER=6
+uint8 arm_fault_kind
+# A Stop() since that configure was refused, or the arm was not seen at rest after it. With
+# COMMUNICATION only when nothing was heard after the Stop() (the link down: it did not arrive).
+bool arm_stop_unconfirmed

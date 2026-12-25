@@ -147,6 +147,7 @@ CallbackReturn Nova2sSystem::on_init(const hardware_interface::HardwareInfo & in
     return CallbackReturn::ERROR;
   }
   config_ = *parsed;
+  arm_fault_ = arm_fault_for(config_.robot_ip, config_.dashboard_port);
   const double nan = std::numeric_limits<double>::quiet_NaN();
   position_states_rad_.fill(nan);
   velocity_states_rad_s_.fill(nan);
@@ -247,6 +248,8 @@ CallbackReturn Nova2sSystem::on_configure(const rclcpp_lifecycle::State &)
       return CallbackReturn::FAILURE;
     }
   }
+  // Connected again: what it last faulted for is over (arm_fault.hpp).
+  arm_fault_->clear();
   RCLCPP_INFO(
     logger_, "Connected: RobotType %u (Nova 2s), %s", sample->feedback.robot_type,
     robot_mode_name(sample->feedback.robot_mode).c_str());
@@ -441,7 +444,7 @@ return_type Nova2sSystem::read(const rclcpp::Time &, const rclcpp::Duration &)
 {
   auto sample = feedback_.latest();
   if (!sample) {
-    raise_fault("no feedback packet has arrived", true);
+    raise_fault("no feedback packet has arrived", true, ArmFaultKind::kCommunication);
     forget_the_state();
     return return_type::ERROR;
   }
@@ -449,13 +452,13 @@ return_type Nova2sSystem::read(const rclcpp::Time &, const rclcpp::Duration &)
   velocity_states_rad_s_ = to_urdf_rad(sample->feedback.qd_actual_deg_s);
   reading_matcher_.saw(position_states_rad_);
   const bool commanding = active_ && !config_.read_only;
-  std::string reason = judge_feedback(*sample, commanding);
+  ArmFaultKind kind = ArmFaultKind::kNone;
+  std::string reason = judge_feedback(*sample, commanding, false, &kind);
   if (!reason.empty()) {
-    const auto & f = sample->feedback;
     // An alarm or a collision has already stopped the arm, and the controller refuses
     // commands in it: nothing is sent. Anything else is stopped.
-    const bool alarm = f.error_status != 0 || f.collision_state != 0;
-    raise_fault(reason, !alarm);
+    const bool alarm = kind == ArmFaultKind::kAlarm || kind == ArmFaultKind::kCollision;
+    raise_fault(reason, !alarm, kind);
   }
   if (faulted_) {
     forget_the_state();
@@ -526,8 +529,13 @@ std::array<double, 6> Nova2sSystem::to_controller_deg(const std::array<double, 6
 }
 
 std::string Nova2sSystem::judge_feedback(
-  const FeedbackSample & sample, bool commanding, bool strict_age) const
+  const FeedbackSample & sample, bool commanding, bool strict_age, ArmFaultKind * kind) const
 {
+  auto said = [kind](ArmFaultKind k, std::string why) {
+      if (kind) {*kind = k;}
+      return why;
+    };
+  if (kind) {*kind = ArmFaultKind::kNone;}
   const double age_ms =
     std::chrono::duration<double, std::milli>(Clock::now() - sample.received_at).count();
   // While commanding, as before: stale_after_ms. While not (inactive, read_only), the arm moves
@@ -536,28 +544,45 @@ std::string Nova2sSystem::judge_feedback(
   const bool strict = commanding || strict_age;
   const int limit_ms = strict ? config_.stale_after_ms : config_.idle_stale_after_ms;
   if (age_ms > limit_ms) {
-    return "the newest feedback packet is " + std::to_string(static_cast<int>(age_ms)) +
+    return said(ArmFaultKind::kCommunication, "the newest feedback packet is " + std::to_string(static_cast<int>(age_ms)) +
            " ms old (" + (strict ? "stale_after_ms " : "idle_stale_after_ms ") +
            std::to_string(limit_ms) + ")" +
-           (feedback_.connected() ? "" : ": " + feedback_.last_problem());
+           (feedback_.connected() ? "" : ": " + feedback_.last_problem()));
   }
   if (!commanding) {return "";}
   const Feedback & f = sample.feedback;
-  if (f.error_status != 0) {return "the controller reports an alarm (ErrorStatus 1)";}
-  if (f.collision_state != 0) {return "the controller reports a collision";}
+  if (f.error_status != 0) {
+    return said(ArmFaultKind::kAlarm, "the controller reports an alarm (ErrorStatus 1)");
+  }
+  if (f.collision_state != 0) {
+    return said(ArmFaultKind::kCollision, "the controller reports a collision");
+  }
   if (f.robot_mode != static_cast<std::uint64_t>(RobotMode::kEnable) &&
     f.robot_mode != static_cast<std::uint64_t>(RobotMode::kRunning))
   {
-    return "the controller went to " + robot_mode_name(f.robot_mode) +
-           " while this driver was commanding it";
+    return said(
+      ArmFaultKind::kMode, "the controller went to " + robot_mode_name(f.robot_mode) +
+      " while this driver was commanding it");
   }
   return "";
 }
 
-void Nova2sSystem::raise_fault(const std::string & why, bool send_stop)
+void Nova2sSystem::note_stop_unconfirmed(bool link_up)
+{
+  stop_unconfirmed_ = true;
+  if (link_up) {
+    arm_fault_->stop_unconfirmed_with_the_link_up();
+  } else {
+    arm_fault_->stop_unconfirmed = true;
+  }
+}
+
+void Nova2sSystem::raise_fault(const std::string & why, bool send_stop, ArmFaultKind kind)
 {
   {
     std::lock_guard<std::mutex> lock(mutex_);
+    // Before faulted_ can be seen: the dashboard never shows this fault without its kind.
+    if (!faulted_) {arm_fault_->note(kind);}
     // Nothing more is lent to the dashboard's reads, from the same moment faulted_ is set, before
     // the log (without the port's mutex; Codex, on #8, rounds 2 and 6). Only by the arm that
     // servos: another component's fault says nothing of it.
@@ -635,11 +660,14 @@ bool Nova2sSystem::stop_and_watch_once(const std::string & because)
   const auto deadline = began + std::chrono::milliseconds(config_.stop_timeout_ms);
   auto last = answered_at;
   int at_rest_in_a_row = 0;
+  // The controller was heard after the stop: any reply to Stop(), or a packet after it.
+  bool heard = r.outcome == DashboardLink::Outcome::kAnswered;
   while (Clock::now() < deadline && feedback_.connected()) {
     const int left = static_cast<int>(
       std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count());
     auto s = feedback_.wait_newer(last, std::max(left, 1));
     if (!s) {break;}
+    heard = true;
     last = s->received_at;
     at_rest_in_a_row = at_rest(s->feedback, config_.at_rest_below_deg_s) ? at_rest_in_a_row + 1 : 0;
     if (at_rest_in_a_row >= 2) {
@@ -648,11 +676,11 @@ bool Nova2sSystem::stop_and_watch_once(const std::string & because)
         std::chrono::duration<double, std::milli>(Clock::now() - began).count(),
         accepted ? "" : ", but Stop() was not accepted: what was queued may still run");
       // At rest without an accepted Stop() is not a stop: the queue may still hold motion.
-      if (!accepted) {stop_unconfirmed_ = true;}
+      if (!accepted) {note_stop_unconfirmed(true);}
       return accepted;
     }
   }
-  stop_unconfirmed_ = true;
+  note_stop_unconfirmed(heard);
   RCLCPP_ERROR(
     logger_, "NOT SEEN AT REST within %d ms of Stop()%s. Whether the arm has stopped is unknown.",
     config_.stop_timeout_ms,
@@ -722,19 +750,19 @@ void Nova2sSystem::servo_loop()
       raise_fault(
         "the controller manager has not written a command for " +
         std::to_string(static_cast<int>(command_age_ms)) + " ms (stale_after_ms " +
-        std::to_string(config_.stale_after_ms) + ")", true);
+        std::to_string(config_.stale_after_ms) + ")", true, ArmFaultKind::kOther);
       continue;
     }
     auto sample = feedback_.latest();
     if (!sample) {
-      raise_fault("no feedback", true);
+      raise_fault("no feedback", true, ArmFaultKind::kCommunication);
       continue;
     }
-    std::string reason = judge_feedback(*sample, true);
+    ArmFaultKind kind = ArmFaultKind::kNone;
+    std::string reason = judge_feedback(*sample, true, false, &kind);
     if (!reason.empty()) {
-      const bool alarm = sample->feedback.error_status != 0 ||
-        sample->feedback.collision_state != 0;
-      raise_fault(reason, !alarm);
+      const bool alarm = kind == ArmFaultKind::kAlarm || kind == ArmFaultKind::kCollision;
+      raise_fault(reason, !alarm, kind);
       continue;
     }
     const auto & measured = sample->feedback.q_actual_deg;
@@ -757,7 +785,8 @@ void Nova2sSystem::servo_loop()
     if (decision.action == ServoAction::kStopHere) {
       // A cancelled (or preempted) goal: what was meant is a stop, not an error.
       if (!stop_and_watch(decision.why)) {
-        raise_fault("the arm was not seen at rest after Stop()", false);
+        raise_fault(
+          "the arm was not seen at rest after Stop()", false, ArmFaultKind::kStopUnconfirmed);
         continue;
       }
       history_.parked = true;
@@ -768,7 +797,7 @@ void Nova2sSystem::servo_loop()
       continue;
     }
     if (decision.action == ServoAction::kFault) {
-      raise_fault(decision.why, true);
+      raise_fault(decision.why, true, ArmFaultKind::kOther);
       continue;
     }
 
@@ -789,13 +818,17 @@ void Nova2sSystem::servo_loop()
     switch (r.outcome) {
       case DashboardLink::Outcome::kAnswered: {
           if (r.reply.error_id != 0) {
-            raise_fault("ServoJ was refused: " + explain_error_id(r.reply.error_id), true);
+            raise_fault(
+              "ServoJ was refused: " + explain_error_id(r.reply.error_id), true,
+              ArmFaultKind::kOther);
             break;
           }
           auto id = queue_id_of(r.reply);
           sent_since_activation_ = true;
           if (!id) {
-            raise_fault("ServoJ's reply carries no queue id: \"" + r.said + "\"", true);
+            raise_fault(
+              "ServoJ's reply carries no queue id: \"" + r.said + "\"", true,
+              ArmFaultKind::kOther);
             break;
           }
           // Consecutive, or something else was queued between two of ours: its motion moved
@@ -805,7 +838,7 @@ void Nova2sSystem::servo_loop()
             raise_fault(
               "the controller numbered this ServoJ " + std::to_string(*id) + " after " +
               std::to_string(history_.last_sent_id) +
-              ": something else was queued between them", true);
+              ": something else was queued between them", true, ArmFaultKind::kOther);
             break;
           }
           if (!history_.any_sent) {history_.first_sent_id = *id;}
@@ -819,17 +852,27 @@ void Nova2sSystem::servo_loop()
         sent_since_activation_ = true;
         raise_fault(
           "no reply to ServoJ within " + std::to_string(config_.reply_timeout_ms) +
-          " ms; it may or may not run", true);
+          " ms; it may or may not run", true, ArmFaultKind::kCommunication);
         break;
       case DashboardLink::Outcome::kClosed:
         sent_since_activation_ = true;
+        // Closed with nothing said is a lost connection; closed after saying why (out of TCP/IP
+        // mode at the pendant, ...) is the controller's choice, left to a person (Claude
+        // stand-in, on the fault-kind change).
         raise_fault(
           "the controller closed the command port (said \"" + r.said + "\": " +
-          explain_refusal(r.said) + ")", true);
+          explain_refusal(r.said) + ")", true,
+          r.said.empty() ? ArmFaultKind::kCommunication :
+          says_not_tcp(r.said) ? ArmFaultKind::kMode : ArmFaultKind::kOther);
+        break;
+      case DashboardLink::Outcome::kNotConnected:
+        sent_since_activation_ = true;
+        raise_fault("the command port is not connected", true, ArmFaultKind::kCommunication);
         break;
       default:
         sent_since_activation_ = true;
-        raise_fault("an unreadable reply to ServoJ: \"" + r.said + "\"", true);
+        raise_fault(
+          "an unreadable reply to ServoJ: \"" + r.said + "\"", true, ArmFaultKind::kOther);
         break;
     }
   }

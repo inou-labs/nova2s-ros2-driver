@@ -129,6 +129,7 @@ CallbackReturn Nova2sDashboard::on_init(const hardware_interface::HardwareInfo &
     return CallbackReturn::ERROR;
   }
   config_ = *parsed;
+  arm_fault_ = arm_fault_for(config_.robot_ip, config_.dashboard_port);
   forget_the_feedback();
   value_state_ = kNan;
   return CallbackReturn::SUCCESS;
@@ -168,6 +169,8 @@ std::vector<hardware_interface::StateInterface> Nova2sDashboard::export_state_in
   for (std::size_t i = 0; i < kToolStateCount; ++i) {
     out.emplace_back(g, kToolStateNames[i], &tool_states_[i]);
   }
+  out.emplace_back(g, "arm_fault_kind", &arm_fault_kind_state_);
+  out.emplace_back(g, "arm_stop_unconfirmed", &arm_stop_unconfirmed_state_);
   return out;
 }
 
@@ -251,6 +254,7 @@ CallbackReturn Nova2sDashboard::on_cleanup(const rclcpp_lifecycle::State &)
 
 CallbackReturn Nova2sDashboard::on_activate(const rclcpp_lifecycle::State &)
 {
+  copy_the_arm_fault();  // before the first read(): a controller started now shows it at once
   // Whatever the command interfaces hold now was not asked of this activation.
   // Only a number write() would have taken (Codex, on #2, round 6): one beyond 2^53 - 1 left
   // in the command interface would otherwise refuse every request after it.
@@ -312,8 +316,17 @@ void Nova2sDashboard::end_worker()
   if (worker_.joinable()) {worker_.join();}
 }
 
+void Nova2sDashboard::copy_the_arm_fault()
+{
+  // Not 30004's: kept while the stream is lost too, so the supervisor reads it as soon as this
+  // component is back (2026-12-25, nova2s fault-kind contract).
+  arm_fault_kind_state_ = static_cast<double>(arm_fault_->kind.load());
+  arm_stop_unconfirmed_state_ = arm_fault_->stop_unconfirmed.load() ? 1.0 : 0.0;
+}
+
 return_type Nova2sDashboard::read(const rclcpp::Time &, const rclcpp::Duration &)
 {
+  copy_the_arm_fault();
   auto sample = feedback_.latest();
   const double age_ms = sample ?
     std::chrono::duration<double, std::milli>(Clock::now() - sample->received_at).count() : kNan;
