@@ -153,6 +153,10 @@ private:
   bool hold_seen_ = false;  // a kHeld since the servo thread last looked
   std::array<double, 6> hold_command_deg_{};  // the command it was, controller order
   std::chrono::steady_clock::time_point latest_command_at_{};  // when write() last ran
+  ServoLimits limits_;  // from config_, set on activation, before the servo thread starts
+  // A command that cannot be followed (can_be_followed) since the servo thread last looked.
+  std::optional<std::array<double, 6>> bad_command_deg_;
+  CommandPath path_;  // the commands that are not readings, controller order (mutex_)
   std::uint64_t command_seq_ = 0;  // counts changes of what write() hands over
   std::function<void()> before_servoj_for_test_;  // set before activation only
   std::function<void()> after_skip_for_test_;     // set before activation only

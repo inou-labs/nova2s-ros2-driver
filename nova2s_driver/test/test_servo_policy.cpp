@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <chrono>
 #include <cmath>
 
 #include "nova2s_driver/servo_policy.hpp"
@@ -318,4 +320,107 @@ TEST(ServoPolicy, FaultsWhenTheControllerRunsSomethingItWasNotSentByThisDriver)
   h.parked = true;
   h.parked_command_deg = {0.5, 0, 0, 0, 0, 0};
   EXPECT_EQ(decide_servo({0.5, 0, 0, 0, 0, 0}, Z, h, 111, 0.04, kLimits).action, ServoAction::kFault);
+}
+
+namespace
+{
+using namespace std::chrono_literals;
+const CommandPath::TimePoint kStart{1000s};
+
+// 10 deg/s on J1, written every 8 ms from kStart up to `until`.
+void write_until(CommandPath & path, CommandPath::TimePoint & written, CommandPath::TimePoint until)
+{
+  for (; written <= until; written += 8ms) {
+    path.add(written, {10.0 * std::chrono::duration<double>(written - kStart).count(), 0, 0, 0, 0, 0});
+  }
+}
+}  // namespace
+
+TEST(CommandPath, StepsRunAtTheCommandedSpeedWhateverTheTicksPhaseAndAfterAFullQueue)
+{
+  for (auto phase : {0ms, 3ms, 7ms}) {
+    CommandPath path;
+    auto written = kStart;
+    double last_deg = 0.0;
+    int sent = 0;
+    for (int tick = 5; tick < 200; ++tick) {
+      // Ticks 1 ms early, on time and 1 ms late in turn: 4, 5 or 6 writes in between.
+      write_until(path, written, kStart + phase + tick * 40ms + std::chrono::milliseconds(tick % 3 - 1));
+      if (tick % 50 == 20 || tick % 50 == 21) {continue;}  // the queue was full, twice in a row
+      auto step = path.next(0.04, kLimits);
+      ASSERT_TRUE(step);
+      path.sent(step->at);
+      if (++sent > 1) {
+        EXPECT_NEAR((step->command_deg[0] - last_deg) / step->t_s, 10.0, 1.01) << "tick " << tick;
+      }
+      last_deg = step->command_deg[0];
+    }
+    // Never left behind: the margin (20 ms) plus what is still being made up.
+    EXPECT_NEAR(10.0 * std::chrono::duration<double>(written - kStart).count(), last_deg, 1.2);
+  }
+}
+
+TEST(CommandPath, ReachesTheEndExactlyAndStartsAnewAfterAHold)
+{
+  CommandPath path;
+  EXPECT_FALSE(path.next(0.04, kLimits));
+  for (int i = 0; i <= 100; ++i) {path.add(kStart + i * 8ms, {std::min(i, 20) * 0.08, 0, 0, 0, 0, 0});}
+  auto step = path.next(5.0, kLimits);
+  ASSERT_TRUE(step);
+  EXPECT_DOUBLE_EQ(step->command_deg[0], 1.6);
+  EXPECT_DOUBLE_EQ(step->t_s, 0.08);  // after standing still the first step lasts 2T
+  path.sent(step->at);
+  path.held();
+  EXPECT_DOUBLE_EQ(path.next(5.0, kLimits)->t_s, 0.08);
+  path.clear();
+  EXPECT_FALSE(path.next(0.04, kLimits));
+}
+
+TEST(ServoPolicy, SaysWhichCommandsCannotBeFollowed)
+{
+  ServoLimits limits = kLimits;
+  limits.min_deg[0] = -90.0;
+  limits.max_deg[0] = 90.0;
+  EXPECT_TRUE(can_be_followed({90, 0, 0, 0, 0, 0}, limits));
+  EXPECT_FALSE(can_be_followed({90.1, 0, 0, 0, 0, 0}, limits));
+  // As it is written: what is refused here is refused by decide_servo too, never sent.
+  EXPECT_TRUE(can_be_followed({90.00001, 0, 0, 0, 0, 0}, limits));
+  EXPECT_FALSE(can_be_followed({90.0001, 0, 0, 0, 0, 0}, limits));
+  EXPECT_FALSE(can_be_followed({-90.1, 0, 0, 0, 0, 0}, limits));
+  EXPECT_FALSE(can_be_followed({0, 0, 0, 0, 0, NAN}, limits));
+}
+
+TEST(CommandPath, AStepOfThePathBeforeDoesNotPlaceTheNewOne)
+{
+  CommandPath path;
+  for (int i = 0; i <= 10; ++i) {path.add(kStart + i * 8ms, {5, 0, 0, 0, 0, 0});}
+  const auto old = path.next(0.04, kLimits);
+  path.clear();  // a new goal, while the old step's reply is waited for
+  for (int i = 11; i <= 40; ++i) {path.add(kStart + i * 8ms, {i * 0.01, 0, 0, 0, 0, 0});}
+  path.sent(old->at);
+  EXPECT_EQ(path.next(0.04, kLimits)->at, kStart + 300ms);  // 320 ms less the margin
+}
+
+TEST(CommandPath, KeepsAllThatIsNotSentYetHoweverFastItIsWritten)
+{
+  CommandPath path;
+  for (int i = 0; i <= 40; ++i) {path.add(kStart + i * 1ms, {i * 0.01, 0, 0, 0, 0, 0});}
+  path.sent(path.next(0.04, kLimits)->at);  // to 20 ms
+  for (int i = 41; i <= 240; ++i) {path.add(kStart + i * 1ms, {i * 0.01, 0, 0, 0, 0, 0});}
+  const auto step = path.next(0.04, kLimits);  // 200 ms behind: 80 ms at +15 %
+  EXPECT_NEAR(step->command_deg[0], (20 + 80 * 1.15) * 0.01, 1e-6);
+}
+
+TEST(CommandPath, SaysHowFarBehindItIsAndCatchesUpByAQuarterAtMost)
+{
+  CommandPath path;
+  for (int i = 0; i <= 10; ++i) {path.add(kStart + i * 8ms, {i * 0.08, 0, 0, 0, 0, 0});}
+  const auto first = path.next(0.04, kLimits);
+  path.sent(first->at);
+  for (int i = 11; i <= 60; ++i) {path.add(kStart + i * 8ms, {i * 0.08, 0, 0, 0, 0, 0});}
+  const auto step = path.next(0.04, kLimits);  // 400 ms of commands since
+  EXPECT_NEAR(step->behind_s, 0.4, 1e-6);
+  EXPECT_GT(step->behind_s, CommandPath::kMostBehindPeriods * kLimits.period_s);
+  EXPECT_DOUBLE_EQ(step->t_s, 0.08);
+  EXPECT_NEAR((step->command_deg[0] - first->command_deg[0]) / step->t_s, 12.5, 1e-3);
 }

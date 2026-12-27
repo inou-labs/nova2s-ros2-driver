@@ -3,9 +3,12 @@
 #define NOVA2S_DRIVER__SERVO_POLICY_HPP_
 
 #include <array>
+#include <chrono>
 #include <cstdint>
+#include <deque>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace nova2s_driver
 {
@@ -107,6 +110,54 @@ ServoDecision decide_servo(
   const std::array<double, 6> & command_deg, const std::array<double, 6> & measured_deg,
   const ServoHistory & history, std::uint64_t current_command_id, double since_previous_s,
   const ServoLimits & limits, ReadingMatch reading = ReadingMatch::kNo, bool arm_at_rest = true);
+
+// Whether every angle, as it is written, is a number inside the travel. write() asks it of each command: one that
+// is not is judged by itself, never skipped between two steps (Codex, 2026-12-27).
+bool can_be_followed(const std::array<double, 6> & command_deg, const ServoLimits & limits);
+
+// The commands write() was given, with their times, and the next point of them to send.
+//
+// The controller runs each ServoJ as a straight line lasting t, so the speed it runs is the
+// step over t. Sending the newest command each tick made that speed uneven: a t rounded up to
+// the millisecond (and clamped to 2T) did not match the time the step spanned, and after the
+// queue had been full one step ran at 150 % (measured with the fake, 2026-12-27, a held jog).
+// Here a step spans the time its t says: the path is read on a clock of its own, a margin
+// behind the newest command, which runs a little fast or slow to keep that margin: 5 % when a
+// whole T behind, at most 25 %. Further behind than kMostBehindPeriods the caller faults.
+//
+// Only the point sent comes from here. A command that is a reading (a hold, a new goal's first
+// cycle) empties the path, and the newest command is judged as before.
+class CommandPath
+{
+public:
+  using TimePoint = std::chrono::steady_clock::time_point;
+  struct Step
+  {
+    std::array<double, 6> command_deg{};
+    double t_s = 0.0;
+    TimePoint at{};  // where on the path the step ends
+    double behind_s = 0.0;  // how far the step starts behind the newest command, less the margin
+  };
+
+  static constexpr double kMostBehindPeriods = 6.0;
+  void add(TimePoint at, const std::array<double, 6> & command_deg);
+  void clear();
+  bool empty() const {return points_.empty();}
+  // The next step, or nullopt with no path. `since_previous_s` gives t for a motion that
+  // starts (nothing was sent since a hold): as servo_t_s.
+  std::optional<Step> next(double since_previous_s, const ServoLimits & limits) const;
+  // The step up to `at` was sent. Ignored when the path began after it: it was emptied (a new
+  // goal) while the reply was waited for, and the step was of the path before.
+  void sent(TimePoint at);
+  void held() {sent_to_.reset();}           // the command stands still: the clock starts anew
+
+private:
+  // By time, not by count: whatever write()'s rate, longer than kMostBehindPeriods.
+  static constexpr std::chrono::seconds kKept{2};
+  std::array<double, 6> at(TimePoint when) const;
+  std::deque<std::pair<TimePoint, std::array<double, 6>>> points_;
+  std::optional<TimePoint> sent_to_;
+};
 
 }  // namespace nova2s_driver
 

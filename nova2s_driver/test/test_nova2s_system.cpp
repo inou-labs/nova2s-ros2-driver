@@ -1,6 +1,8 @@
 // Nova2sSystem against the fake controller: the whole lifecycle, with faults injected.
 #include <gtest/gtest.h>
 
+#include <algorithm>
+
 #include <chrono>
 #include <cmath>
 #include <functional>
@@ -497,6 +499,75 @@ TEST_F(Nova2sSystemTest, ACommandThatIsNotANumberMidMotionStopsTheArm)
   std::this_thread::sleep_for(100ms);
   EXPECT_EQ(fake.count("Stop"), 1u);
   EXPECT_FALSE(fake.running());
+}
+
+TEST_F(Nova2sSystemTest, ABadCommandForOneCycleMidMotionStopsTheArm)
+{
+  // Also in the cycle after a reading, which empties the path (Codex, 2026-12-27).
+  for (bool after_reading : {false, true}) {
+    ASSERT_EQ(init_commanding(), CallbackReturn::SUCCESS);
+    ASSERT_TRUE(activate());
+    first_run_.reset();
+    const double start_deg = state_of("joint1/position") * 180.0 / kPi;
+    const auto stops = fake.count("Stop");
+    ASSERT_EQ(run(120ms, [&](double t) {return start_deg + ramp(t);}), return_type::OK);
+    int cycle = after_reading ? 0 : 1;
+    EXPECT_EQ(
+      run(200ms, [&](double t) {
+        ++cycle;
+        if (cycle == 1) {return state_of("joint1/position") * 180.0 / kPi;}
+        if (cycle == 2) {return static_cast<double>(NAN);}
+        return start_deg + ramp(t);
+      }), return_type::ERROR);
+    EXPECT_NE(hw->fault().find("not a number"), std::string::npos) << hw->fault();
+    EXPECT_GT(fake.count("Stop"), stops);
+    hw.reset();
+  }
+}
+
+TEST_F(Nova2sSystemTest, AStopForAStepBackToTheArmIsNotUndoneByTheSameCommand)
+{
+  // The command goes back to near the arm over two controller cycles, not to a reading, and
+  // stays: the path's point judged may lie on the way there. Stopped once, and that command,
+  // unchanged, never resumes (Codex, 2026-12-27).
+  // The arm reads 80 ms old, so the way back is over two steps' limit: a stop, for certain.
+  fake.knobs.feedback_lag_ms = 80;
+  ASSERT_EQ(init_commanding(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_EQ(run(200ms, ramp), return_type::OK) << hw->fault();
+  const double back_deg = state_of("joint1/position") * 180.0 / kPi - 0.3;
+  const double from_deg = ramp(0.2);
+  int cycle = 0;
+  const auto r = run(600ms, [&](double) {
+        return ++cycle < 3 ? from_deg + (back_deg - from_deg) * cycle / 3.0 : back_deg;
+      });
+  ASSERT_EQ(r, return_type::OK) << hw->fault();
+  EXPECT_EQ(fake.count("Stop"), 1u);
+  const auto sentences = fake.sentences();
+  auto stop = std::find(sentences.begin(), sentences.end(), "Stop()");
+  EXPECT_EQ(
+    std::count_if(stop, sentences.end(), [](const std::string & x) {
+      return x.rfind("ServoJ(", 0) == 0;
+    }), 0) << "resumed on a command that did not change";
+
+  // The next motion starts where the arm is read: nothing from before the stop is sent again.
+  const double start_deg = state_of("joint1/position") * 180.0 / kPi;
+  const auto before = fake.sentences().size();
+  const double t0 = std::chrono::duration<double>(
+    std::chrono::steady_clock::now() - *first_run_).count();
+  ASSERT_EQ(
+    run(700ms, [&](double t) {return start_deg + std::min(4.0, 10.0 * (t - t0));}),
+    return_type::OK) << hw->fault();
+  EXPECT_NEAR(fake.q_deg()[0], start_deg + 4.0, 1e-3);
+  EXPECT_EQ(fake.count("Stop"), 1u);
+  double last_deg = -1e9;
+  const auto after = fake.sentences();
+  for (std::size_t i = before; i < after.size(); ++i) {
+    if (after[i].rfind("ServoJ(", 0) != 0) {continue;}
+    const double target_deg = std::stod(after[i].substr(7));
+    EXPECT_GE(target_deg, last_deg) << "a ServoJ went back: " << after[i];
+    last_deg = target_deg;
+  }
 }
 
 TEST_F(Nova2sSystemTest, DeactivatingMidMotionStopsTheArmAndSeesItAtRest)
