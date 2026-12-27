@@ -520,7 +520,8 @@ TEST_F(Nova2sSystemTest, ABadCommandForOneCycleMidMotionStopsTheArm)
         return start_deg + ramp(t);
       }), return_type::ERROR);
     EXPECT_NE(hw->fault().find("not a number"), std::string::npos) << hw->fault();
-    EXPECT_GT(fake.count("Stop"), stops);
+    std::this_thread::sleep_for(100ms);  // the servo thread sends it after the ERROR
+    EXPECT_EQ(fake.count("Stop"), stops + 1);
     hw.reset();
   }
 }
