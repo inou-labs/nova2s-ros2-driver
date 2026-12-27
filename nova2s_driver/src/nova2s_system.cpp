@@ -369,12 +369,23 @@ CallbackReturn Nova2sSystem::on_activate(const rclcpp_lifecycle::State &)
   link_->servo_stopping = false;
   link_lock.unlock();
 
+  limits_ = ServoLimits{};
+  limits_.period_s = config_.servo_period_ms / 1000.0;
+  limits_.max_joint_velocity_deg_s = config_.max_joint_velocity_deg_s;
+  limits_.max_queued = config_.max_queued_servo;
+  // The travel, from the URDF's sense into the controller's: controller = direction x URDF.
+  for (const auto & m : config_.joints) {
+    limits_.min_deg[m.controller_axis] = m.direction > 0 ? m.min_deg : -m.max_deg;
+    limits_.max_deg[m.controller_axis] = m.direction > 0 ? m.max_deg : -m.min_deg;
+  }
   // The first command is where the arm IS, so nothing jumps when a controller starts.
   position_commands_rad_ = position_states_rad_;
   reading_matcher_.reset();
   {
     std::lock_guard<std::mutex> lock(mutex_);
     latest_command_deg_ = f.q_actual_deg;
+    path_.clear();
+    bad_command_deg_.reset();
     latest_command_reading_ = ReadingMatch::kNo;
     hold_seen_ = false;
     latest_command_at_ = Clock::now();
@@ -499,6 +510,12 @@ return_type Nova2sSystem::write(const rclcpp::Time &, const rclcpp::Duration &)
     hold_command_deg_ = command;
   }
   latest_command_at_ = Clock::now();
+  if (!can_be_followed(command, limits_)) {bad_command_deg_ = command;}
+  if (reading == ReadingMatch::kNo) {
+    path_.add(latest_command_at_, command);
+  } else {
+    path_.clear();
+  }
   return return_type::OK;
 }
 
@@ -691,15 +708,7 @@ bool Nova2sSystem::stop_and_watch_once(const std::string & because)
 void Nova2sSystem::servo_loop()
 {
   const auto period = std::chrono::milliseconds(config_.servo_period_ms);
-  ServoLimits limits;
-  limits.period_s = config_.servo_period_ms / 1000.0;
-  limits.max_joint_velocity_deg_s = config_.max_joint_velocity_deg_s;
-  limits.max_queued = config_.max_queued_servo;
-  // The travel, from the URDF's sense into the controller's: controller = direction x URDF.
-  for (const auto & m : config_.joints) {
-    limits.min_deg[m.controller_axis] = m.direction > 0 ? m.min_deg : -m.max_deg;
-    limits.max_deg[m.controller_axis] = m.direction > 0 ? m.max_deg : -m.min_deg;
-  }
+  const ServoLimits limits = limits_;
   auto next = Clock::now();
   auto previous_send = Clock::now();  // or the activation, or the resume
   auto since_previous_s = [&] {
@@ -726,20 +735,35 @@ void Nova2sSystem::servo_loop()
     Clock::time_point command_at;
     ReadingMatch reading = ReadingMatch::kNo;
     std::uint64_t command_seq = 0;
+    std::optional<CommandPath::Step> step;  // the next point of the path, when following one
+    std::array<double, 6> newest;  // what write() handed over last
+    double since_s = since_previous_s();
     {
       std::lock_guard<std::mutex> lock(mutex_);
       command_seq = command_seq_;
-      command = latest_command_deg_;
+      command = newest = latest_command_deg_;
       reading = latest_command_reading_;
       // The latched hold is only for stopping what was sent. With nothing sent there is
       // nothing to stop, and sending a hold the controller has since moved on from would
       // drive the arm to a superseded point (Codex, on #6): the newest command is judged.
       if (hold_seen_ && history_.any_sent) {
-        command = hold_command_deg_;
+        command = newest = hold_command_deg_;
         reading = ReadingMatch::kHeld;
       }
       hold_seen_ = false;
       command_at = latest_command_at_;
+      // Parked, the newest command says whether to resume.
+      if (bad_command_deg_) {
+        command = newest = *bad_command_deg_;
+        reading = ReadingMatch::kNo;
+        bad_command_deg_.reset();
+      } else if (reading == ReadingMatch::kNo && !history_.parked) {
+        step = path_.next(since_s, limits);
+      }
+      if (step) {
+        command = step->command_deg;
+        since_s = step->t_s;
+      }
     }
     // The controller manager calls write() every cycle. A command older than stale_after_ms
     // means its loop has stopped while these threads have not: nothing it asked for then is
@@ -765,9 +789,16 @@ void Nova2sSystem::servo_loop()
       raise_fault(reason, !alarm, kind);
       continue;
     }
+    if (step && step->behind_s > CommandPath::kMostBehindPeriods * limits.period_s) {
+      raise_fault(
+        "the ServoJ sent are " + std::to_string(static_cast<int>(step->behind_s * 1000.0)) +
+        " ms behind the commands: the replies, this thread or the controller's queue are too slow",
+        true, ArmFaultKind::kOther);
+      continue;
+    }
     const auto & measured = sample->feedback.q_actual_deg;
     auto decision = decide_servo(
-      command, measured, history_, sample->feedback.current_command_id, since_previous_s(),
+      command, measured, history_, sample->feedback.current_command_id, since_s,
       limits, reading, at_rest(sample->feedback, config_.at_rest_below_deg_s));
     if (decision.action == ServoAction::kResume) {
       // Stop() emptied the queue and the arm is at rest where it was seen: start from there.
@@ -779,7 +810,17 @@ void Nova2sSystem::servo_loop()
         limits, reading, at_rest(sample->feedback, config_.at_rest_below_deg_s));
       RCLCPP_INFO(logger_, "Resuming from the measured position");
     }
-    if (decision.action == ServoAction::kHold || decision.action == ServoAction::kWaitForQueue) {
+    if (decision.action == ServoAction::kHold && step) {
+      std::lock_guard<std::mutex> lock(mutex_);
+      path_.held();
+    }
+    if (decision.action == ServoAction::kWaitForQueue) {
+      // Looked at again within the period, so the next one goes as soon as there is room: a
+      // whole period later the queue could have run dry, or the path have got far ahead.
+      next = Clock::now() + period / 5;
+      continue;
+    }
+    if (decision.action == ServoAction::kHold) {
       continue;
     }
     if (decision.action == ServoAction::kStopHere) {
@@ -789,8 +830,14 @@ void Nova2sSystem::servo_loop()
           "the arm was not seen at rest after Stop()", false, ArmFaultKind::kStopUnconfirmed);
         continue;
       }
+      {
+        // What led to the stop is not taken up again after it (Codex, 2026-12-27).
+        std::lock_guard<std::mutex> lock(mutex_);
+        path_.clear();
+      }
       history_.parked = true;
-      history_.parked_command_deg = command;
+      // The newest, not the point of the path judged: only another command resumes.
+      history_.parked_command_deg = newest;
       RCLCPP_WARN(
         logger_, "Stopped where the arm was; sending nothing until the controller asks for "
         "something else");
@@ -813,6 +860,11 @@ void Nova2sSystem::servo_loop()
       previous_send = previous;
       next = Clock::now();
       continue;
+    }
+    {
+      // After a resume the newest command was sent: the path goes on from it.
+      std::lock_guard<std::mutex> lock(mutex_);
+      path_.sent(step ? step->at : command_at);
     }
     const DashboardLink::Result & r = *sent;
     switch (r.outcome) {

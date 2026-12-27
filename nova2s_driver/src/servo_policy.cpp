@@ -1,5 +1,6 @@
 #include "nova2s_driver/servo_policy.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 
@@ -231,6 +232,81 @@ void ReadingMatcher::reset()
 {
   seen_ = 0;
   matched_.reset();
+}
+
+bool can_be_followed(const std::array<double, 6> & command_deg, const ServoLimits & limits)
+{
+  for (std::size_t i = 0; i < 6; ++i) {
+    // Written so that a NaN fails it.
+    const double deg = as_sent_deg(command_deg[i]);
+    if (!(deg >= limits.min_deg[i] && deg <= limits.max_deg[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+void CommandPath::add(TimePoint at, const std::array<double, 6> & command_deg)
+{
+  points_.emplace_back(at, command_deg);
+  while (at - points_.front().first > kKept) {points_.pop_front();}
+}
+
+void CommandPath::sent(TimePoint at)
+{
+  if (!points_.empty() && at >= points_.front().first) {sent_to_ = at;}
+}
+
+void CommandPath::clear()
+{
+  points_.clear();
+  sent_to_.reset();
+}
+
+std::array<double, 6> CommandPath::at(TimePoint when) const
+{
+  if (when <= points_.front().first) {return points_.front().second;}
+  for (std::size_t i = points_.size(); i-- > 1; ) {
+    const auto & a = points_[i - 1];
+    const auto & b = points_[i];
+    if (when >= b.first) {return b.second;}
+    if (when < a.first) {continue;}
+    const double part = std::chrono::duration<double>(when - a.first).count() /
+      std::chrono::duration<double>(b.first - a.first).count();
+    std::array<double, 6> deg;
+    for (std::size_t j = 0; j < 6; ++j) {
+      deg[j] = a.second[j] + (b.second[j] - a.second[j]) * part;
+    }
+    return deg;
+  }
+  return points_.front().second;
+}
+
+std::optional<CommandPath::Step> CommandPath::next(
+  double since_previous_s, const ServoLimits & limits) const
+{
+  if (points_.empty()) {return std::nullopt;}
+  const auto seconds = [](double s) {
+      return std::chrono::duration_cast<TimePoint::duration>(std::chrono::duration<double>(s));
+    };
+  const TimePoint newest = points_.back().first;
+  const TimePoint wanted = newest - seconds(limits.period_s / 2.0);  // the margin
+  Step step;
+  if (!sent_to_) {
+    step.at = std::max(points_.front().first, wanted);
+    step.t_s = servo_t_s(since_previous_s, limits);
+  } else {
+    const double behind_s = std::chrono::duration<double>(wanted - *sent_to_).count();
+    // T, and 2T only when far behind (ticks that keep coming late): steps of 2T fill the queue,
+    // which holds the next one back and would keep them at 2T.
+    step.t_s = servo_t_s(behind_s < 2.5 * limits.period_s ? 0.0 : 2.0 * limits.period_s, limits);
+    step.behind_s = behind_s;
+    const double part = 0.05 * (behind_s - step.t_s) / limits.period_s;
+    const double trim_s = std::fmin(std::fmax(part, -0.05), 0.25) * step.t_s;
+    step.at = std::min(newest, *sent_to_ + seconds(step.t_s + trim_s));
+  }
+  step.command_deg = at(step.at);
+  return step;
 }
 
 }  // namespace nova2s_driver
