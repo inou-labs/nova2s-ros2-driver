@@ -190,7 +190,8 @@ CallbackReturn Nova2sDashboard::on_configure(const rclcpp_lifecycle::State &)
   std::string why;
   if (!feedback_.start(
       config_.robot_ip, config_.feedback_port, config_.connect_timeout_ms, &why,
-      config_.stale_after_ms))
+      config_.stale_after_ms,
+      GapReporter::to_stderr(logger_.get_name())))
   {
     RCLCPP_ERROR(logger_, "Feedback port %u: %s", config_.feedback_port, why.c_str());
     return CallbackReturn::FAILURE;

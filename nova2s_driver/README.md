@@ -166,6 +166,17 @@ ros2 launch grinding_arm_server_bridge nova2s_with_arm_server.launch.py \
 - コントローラがまだ無い・黙っているときは、`on_configure` が FAILURE を返し、ハードウェアは unconfigured のまま次の試みを受ける。
   1回の失敗は最長でおよそ `connect_timeout_ms` の2倍かかる。
 - 試みるのは監督ノード（`inou-robot-studio-ros2`）。ドライバは自分ではつなぎ直さない。
+- **途切れの記録**（2026-12-30）：30004 が 30 ms 以上（ふつうは 8 ms ごと）黙ると、黙っていた長さを標準エラーに1行書く
+  （`30004 was silent for 62 ms (...)`）。記録だけで、止める判断は変えない。腕とダッシュボードは別々に 30004 を読むので、
+  それぞれが書く。腕の受信が故障で閉じた後も、ダッシュボードの受信は `idle_stale_after_ms` まで続くので、長さはそちらに残る。
+  - `the reading thread was away for at least N ms of it`：そのうち、読むスレッドが確かに待たされていた長さ（下限の推定）。
+    黙っていた長さに近ければ、このPCの側の遅れが主。短いだけでは、このPCの側でないとは言い切れない（1回の受信は最長 20 ms
+    待つ作りなので、その中に隠れた遅れは見えない）。
+  - `N packets came at once`：黙った後にまとめて届いた数（途中で増えうるので目安）。経路とコントローラのどちらかを
+    これだけで決めない（溜まって届いたら経路の遅れを、1つだけならコントローラが送っていなかったことを、先に疑う）。
+  - 書くのは最短1秒おき。その間の途切れは、数と一番長いものを1行にまとめる。書くのは別のスレッドで、受信を待たせない。
+    ROS のログは通さない（出力のロックを停止の経路と共有するため）。標準エラーが 100 ms 受け取らなければ、その行は捨てる。
+  - 閉じたときにまだ黙っていれば、`had been silent for N ms when its reading ended` と書く（長さは受信を終えるまで）。
 - **xacro**：`grinding_robot_description` の `nova2s.ros2_control.xacro` は自分が知っている項目しか書き出さない。
   `idle_stale_after_ms` を書き出すまでは、設定ファイルに書いても 500 になる。
 - 偽のコントローラで確かめたこと：`test/test_reconnect.cpp`（偽物を消す・黙らせる → ERROR → 失敗する configure → 戻す → configure・activate）と、

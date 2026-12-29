@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
+#include <utility>
 
 
 namespace nova2s_driver
@@ -11,7 +13,7 @@ FeedbackReader::~FeedbackReader() {stop();}
 
 bool FeedbackReader::start(
   const std::string & host, std::uint16_t port, int connect_timeout_ms, std::string * why,
-  int held_up_after_ms)
+  int held_up_after_ms, GapReporter::Say say_gap)
 {
   stop();
   held_up_after_ = std::chrono::milliseconds(held_up_after_ms);
@@ -26,7 +28,17 @@ bool FeedbackReader::start(
   if (!socket_.connect(host, port, connect_timeout_ms, why)) {return false;}
   connected_ = true;
   running_ = true;
-  thread_ = std::thread([this] {run();});
+  gaps_.start(std::move(say_gap));
+  thread_ = std::thread([this] {
+        run();
+        if (unsaid_gap_) {gaps_.add(*unsaid_gap_, unsaid_gaps_);}
+        // Still silent at the end: a stream that never came back is said too.
+        const double silent_ms = std::chrono::duration<double, std::milli>(
+          std::chrono::steady_clock::now() - silence_.since).count();
+        if (silent_ms >= kReportGapMs) {
+          gaps_.add(FeedbackGap{silent_ms, silence_.reader_late_ms, 0.0, false});
+        }
+      });
   return true;
 }
 
@@ -34,6 +46,7 @@ void FeedbackReader::stop()
 {
   running_ = false;
   if (thread_.joinable()) {thread_.join();}
+  gaps_.stop();
   socket_.close();
   connected_ = false;
 }
@@ -85,6 +98,11 @@ void FeedbackReader::run()
   // nor the watch's `last` (Codex, on #2 and #3 together, round 4).
   auto partial_since = last_returned;
   bool held_up = false;
+  silence_ = Silence{last_returned, 0.0};
+  unsaid_gap_.reset();
+  unsaid_gaps_ = 0;
+  bool any_bytes = false;  // the wait for the first packet is no gap
+  constexpr int kReadWaitMs = 20;
   while (running_) {
     {
       // All read so far is counted: whatever comes next is read from now on.
@@ -93,11 +111,14 @@ void FeedbackReader::run()
     }
     std::size_t n = 0;
     // Short, so stop() is never kept waiting; staleness is judged by the reader of latest().
-    auto io = socket_.receive(chunk, sizeof(chunk), &n, 20);
+    auto io = socket_.receive(chunk, sizeof(chunk), &n, kReadWaitMs);
     const auto returned = std::chrono::steady_clock::now();
     // Kept across reads that time out: the batch read next is still the backlog (Codex, on #2
     // and #3 together, round 5).
     held_up = held_up || returned - last_returned > held_up_after_;
+    silence_.reader_late_ms += std::max(
+      0.0,
+      std::chrono::duration<double, std::milli>(returned - last_returned).count() - kReadWaitMs);
     last_returned = returned;
     if (io == TcpSocket::Io::kTimedOut) {continue;}
     if (io != TcpSocket::Io::kOk) {
@@ -190,6 +211,30 @@ void FeedbackReader::run()
           }
         }
       };
+    // The silence bytes ended, first read or drain (a pause in the middle of a drain is one
+    // too); said once the batch is read, with how much came at once.
+    std::size_t at_once = 0;
+    std::optional<FeedbackGap> gap;
+    auto end_gap = [&] {
+        if (!gap) {return;}
+        gap->packets_at_once = static_cast<double>(at_once) / static_cast<double>(kFeedbackBytes);
+        if (!unsaid_gap_ || gap->gap_ms > unsaid_gap_->gap_ms) {unsaid_gap_ = gap;}
+        ++unsaid_gaps_;
+        gap.reset();
+      };
+    auto bytes_came = [&](std::chrono::steady_clock::time_point at, std::size_t bytes) {
+        const double silent_ms =
+          std::chrono::duration<double, std::milli>(at - silence_.since).count();
+        if (any_bytes && silent_ms >= kReportGapMs) {
+          end_gap();
+          at_once = 0;
+          gap = FeedbackGap{silent_ms, silence_.reader_late_ms, 0.0, true};
+        }
+        at_once += bytes;
+        any_bytes = true;
+        silence_ = Silence{at, 0.0};
+      };
+    bytes_came(returned, n);
     just_read = n;
     buffer.insert(buffer.end(), chunk, chunk + n);
     // Stamped when its read returned, not when it is looked at: a pause in between makes a
@@ -207,12 +252,20 @@ void FeedbackReader::run()
       // Held up between two reads of the drain too: the rest of the batch is history (Codex,
       // on #2 and #3 together, round 8).
       held_up = held_up || drained_at - last_returned > held_up_after_;
+      // It does not wait, so all of the time since the last read is this thread's.
+      silence_.reader_late_ms +=
+        std::chrono::duration<double, std::milli>(drained_at - last_returned).count();
       last_returned = drained_at;
+      bytes_came(drained_at, more);
       just_read = more;
       buffer.insert(buffer.end(), chunk, chunk + more);
       consume(drained_at);
     }
+    end_gap();
     last_returned = std::chrono::steady_clock::now();
+    // A pause since those bytes is this thread's, too.
+    silence_.reader_late_ms =
+      std::chrono::duration<double, std::milli>(last_returned - silence_.since).count();
     const bool history_only = held_up;
     held_up = false;
     if (newest && !history_only) {
@@ -220,6 +273,13 @@ void FeedbackReader::run()
       // Stamped when its read returned, not now: a pause between that and here makes it older,
       // never newer (Codex, on #2 and #3 together, round 6).
       latest_ = FeedbackSample{*newest, newest_at, newest_generation, ++packets_};
+    }
+    // After last_returned: a pause in here counts as being held up, so what piles up meanwhile
+    // does not pass for new (Codex review, 2026-12-30). It never waits for the reporter; not
+    // taken, it is offered again after the next read.
+    if (unsaid_gap_ && gaps_.try_add(*unsaid_gap_, unsaid_gaps_)) {
+      unsaid_gap_.reset();
+      unsaid_gaps_ = 0;
     }
   }
 }
