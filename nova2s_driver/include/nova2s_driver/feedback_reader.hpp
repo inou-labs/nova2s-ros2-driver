@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "nova2s_driver/feedback.hpp"
+#include "nova2s_driver/gap_reporter.hpp"
 #include "nova2s_driver/tcp_socket.hpp"
 
 namespace nova2s_driver
@@ -38,8 +39,9 @@ public:
 
   // A read that returns more than held_up_after_ms after the one before means this thread was
   // held up; what it then reads is history only, never latest(). Give it stale_after_ms.
+  // `say_gap` is told, on a thread of its own, of every silence of kReportGapMs or more.
   bool start(const std::string & host, std::uint16_t port, int connect_timeout_ms,
-    std::string * why, int held_up_after_ms = 100);
+    std::string * why, int held_up_after_ms = 100, GapReporter::Say say_gap = {});
   void stop();
 
   // The newest packet, or nullopt if none has come yet.
@@ -79,6 +81,17 @@ public:
 private:
   void run();
 
+  // Of the silence going on: when bytes last came, and how long the reading thread was away
+  // since. The reading thread's own.
+  struct Silence
+  {
+    std::chrono::steady_clock::time_point since{};
+    double reader_late_ms = 0.0;  // the sum of what is known of it
+  };
+  Silence silence_;
+  std::optional<FeedbackGap> unsaid_gap_;  // the longest the reporter has not taken yet
+  std::uint64_t unsaid_gaps_ = 0;          // of how many
+  GapReporter gaps_;
   TcpSocket socket_;
   std::thread thread_;
   std::chrono::milliseconds held_up_after_{100};
