@@ -147,7 +147,10 @@ std::string axis_problem(const tinyxml2::XMLDocument & urdf, const std::string &
     std::istringstream in{xyz};
     in >> x >> y >> z;
     std::string rest;
-    if (in && !(in >> rest) && std::abs(x) < 1e-6 && std::abs(y) < 1e-6 && std::abs(z - 1.0) < 1e-6) {return "";}
+    const bool three_numbers = in && !(in >> rest);
+    if (three_numbers && std::abs(x) < 1e-6 && std::abs(y) < 1e-6 && std::abs(z - 1.0) < 1e-6) {
+      return "";
+    }
   }
   return "turns about \"" + std::string(xyz ? xyz : "") + "\" in the URDF, and the real Nova 2s "
          "turns about 0 0 1 (Dobot's own URDF says 0 0 -1, the wrong way)";

@@ -38,7 +38,9 @@ TEST(Config, RefusesASignLeftFromBefore)
 TEST(Config, RefusesAUrdfThatTurnsAJointTheWrongWay)
 {
   const std::string right = "<axis xyz=\"0 0 1\"/>";
-  for (const char * wrong : {"<axis xyz=\"0 0 -1\"/>", "<axis xyz=\"0 1 0\"/>", "<axis xyz=\"0 0 1 -1\"/>", ""}) {
+  for (const char * wrong : {"<axis xyz=\"0 0 -1\"/>", "<axis xyz=\"0 1 0\"/>",
+      "<axis xyz=\"0 0 1 -1\"/>", ""})
+  {
     auto info = description(commanding_params(1, 2));
     const auto at = info.original_xml.rfind(right);  // joint6 alone
     ASSERT_NE(at, std::string::npos);
