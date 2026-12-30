@@ -2,9 +2,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <future>
 #include <optional>
 #include <utility>
 
+#include "nova2s_driver/realtime.hpp"
 
 namespace nova2s_driver
 {
@@ -13,7 +15,7 @@ FeedbackReader::~FeedbackReader() {stop();}
 
 bool FeedbackReader::start(
   const std::string & host, std::uint16_t port, int connect_timeout_ms, std::string * why,
-  int held_up_after_ms, GapReporter::Say say_gap)
+  int held_up_after_ms, GapReporter::Say say_gap, int realtime_priority)
 {
   stop();
   held_up_after_ = std::chrono::milliseconds(held_up_after_ms);
@@ -29,7 +31,11 @@ bool FeedbackReader::start(
   connected_ = true;
   running_ = true;
   gaps_.start(std::move(say_gap));
-  thread_ = std::thread([this] {
+  std::promise<int> realtime;
+  auto realtime_error = realtime.get_future();
+  thread_ = std::thread([this, realtime_priority, realtime = std::move(realtime)]() mutable {
+        realtime.set_value(
+          realtime_priority > 0 ? make_this_thread_realtime(realtime_priority) : 0);
         run();
         if (unsaid_gap_) {gaps_.add(*unsaid_gap_, unsaid_gaps_);}
         // Still silent at the end: a stream that never came back is said too.
@@ -39,6 +45,7 @@ bool FeedbackReader::start(
           gaps_.add(FeedbackGap{silent_ms, silence_.reader_late_ms, 0.0, false});
         }
       });
+  realtime_error_ = realtime_error.get();
   return true;
 }
 

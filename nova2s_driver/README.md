@@ -183,6 +183,17 @@ ros2 launch grinding_arm_server_bridge nova2s_with_arm_server.launch.py \
   `tools/check_dashboard_services.py` の最後（本物の controller manager の上で、偽物を SIGSTOP → 両方 unconfigured → 失敗 → SIGCONT → 戻る）。
   **実機では確かめていない。**
 
+## スレッドの優先度（2026-12-30）
+
+- 腕の30004を読むスレッドは `SCHED_FIFO` 46、`ServoJ` を送るスレッドは45で動く（`realtime.hpp`）。通常の優先度では、
+  同じPCで動くほかの処理（カメラ・画面など）とCPUを取り合い、混むと送信や受信が遅れるため。
+- controller manager の制御ループと、PREEMPT_RT カーネルの割り込みスレッドは50。それより下なので、どちらも待たせない。
+- rtprio の上限（`ulimit -r`、docker なら `--ulimit rtprio=99`）が46以上要る。無いと警告を1行ずつ出し、通常の優先度で
+  これまでどおり動く。止めはしない。
+- 上げないもの：途切れを書くスレッド、ダッシュボードのスレッドと受信。29999 はダッシュボードと共有なので、
+  ダッシュボードが読みに使っている間、`ServoJ` は優先度によらず待つ。
+- 効くのはこのPCの中のCPU待ちだけ。LAN とコントローラの側の遅れは変わらない。**実機では確かめていない。**
+
 ## 故障の種類（2026-12-25）
 
 - 腕のハードウェアは、ERROR にした最初の理由の種類を、同じプロセスの記録（`robot_ip`・`dashboard_port` ごと。プロセスが

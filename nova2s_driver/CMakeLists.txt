@@ -23,6 +23,7 @@ add_library(${PROJECT_NAME} SHARED
   src/tcp_socket.cpp
   src/feedback_reader.cpp
   src/gap_reporter.cpp
+  src/realtime.cpp
   src/dashboard_link.cpp
   src/config.cpp
   src/nova2s_system.cpp
@@ -79,6 +80,9 @@ if(BUILD_TESTING)
 
   ament_add_gtest(test_reconnect test/test_reconnect.cpp TIMEOUT 120)
   target_link_libraries(test_reconnect ${PROJECT_NAME} fake_nova2s)
+
+  ament_add_gtest(test_realtime test/test_realtime.cpp)
+  target_link_libraries(test_realtime ${PROJECT_NAME} fake_nova2s)
 
   # The fake controller on its own, for running the whole bringup against it
   # (README "偽のコントローラで起動する"). Built with the tests, never installed.

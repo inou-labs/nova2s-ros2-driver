@@ -80,6 +80,8 @@ private:
   std::array<double, 6> to_controller_deg(const std::array<double, 6> & urdf_rad) const;
 
   void servo_loop();
+  // Says that `what` runs at ordinary priority, when `error` (realtime.hpp) is not 0.
+  void warn_unless_realtime(const char * what, int error) const;
   void forget_the_state();
   // `kind` goes to the process's record for the dashboard to show (arm_fault.hpp): the first
   // fault's kind is kept, as fault_ keeps its reason.

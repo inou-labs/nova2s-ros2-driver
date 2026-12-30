@@ -40,8 +40,11 @@ public:
   // A read that returns more than held_up_after_ms after the one before means this thread was
   // held up; what it then reads is history only, never latest(). Give it stale_after_ms.
   // `say_gap` is told, on a thread of its own, of every silence of kReportGapMs or more.
+  // `realtime_priority`: the reading thread's SCHED_FIFO priority (realtime.hpp); 0 leaves it
+  // ordinary. Refused, it reads all the same: realtime_error() says so.
   bool start(const std::string & host, std::uint16_t port, int connect_timeout_ms,
-    std::string * why, int held_up_after_ms = 100, GapReporter::Say say_gap = {});
+    std::string * why, int held_up_after_ms = 100, GapReporter::Say say_gap = {},
+    int realtime_priority = 0);
   void stop();
 
   // The newest packet, or nullopt if none has come yet.
@@ -75,6 +78,8 @@ public:
   std::uint64_t alarm_generation() const;
 
   bool connected() const {return connected_.load();}
+  // The errno the last start()'s realtime_priority was refused with, else 0. For start()'s caller.
+  int realtime_error() const {return realtime_error_;}
   std::string last_problem() const;
   std::uint64_t packets() const {return packets_.load();}
 
@@ -94,6 +99,7 @@ private:
   GapReporter gaps_;
   TcpSocket socket_;
   std::thread thread_;
+  int realtime_error_ = 0;
   std::chrono::milliseconds held_up_after_{100};
   std::atomic<bool> running_{false};
   std::atomic<bool> connected_{false};

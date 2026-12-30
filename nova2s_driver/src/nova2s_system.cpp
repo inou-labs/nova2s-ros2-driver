@@ -3,9 +3,13 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstring>
+#include <future>
 #include <limits>
+#include <utility>
 
 #include "hardware_interface/types/hardware_interface_type_values.hpp"
+#include "nova2s_driver/realtime.hpp"
 
 namespace nova2s_driver
 {
@@ -202,11 +206,12 @@ CallbackReturn Nova2sSystem::on_configure(const rclcpp_lifecycle::State &)
   if (!feedback_.start(
       config_.robot_ip, config_.feedback_port, config_.connect_timeout_ms, &why,
       config_.stale_after_ms,
-      GapReporter::to_stderr(logger_.get_name())))
+      GapReporter::to_stderr(logger_.get_name()), kFeedbackThreadPriority))
   {
     RCLCPP_ERROR(logger_, "Feedback port %u: %s", config_.feedback_port, why.c_str());
     return CallbackReturn::FAILURE;
   }
+  warn_unless_realtime("the thread reading 30004", feedback_.realtime_error());
   auto sample = feedback_.wait_newer(Clock::time_point{}, config_.connect_timeout_ms);
   if (!sample) {
     RCLCPP_ERROR(
@@ -399,7 +404,14 @@ CallbackReturn Nova2sSystem::on_activate(const rclcpp_lifecycle::State &)
   sent_since_activation_ = false;
   servo_running_ = true;
   active_ = true;
-  servo_thread_ = std::thread([this] {servo_loop();});
+  // Its priority first, and said from here: the servo thread writes no log before its first ServoJ.
+  std::promise<int> realtime;
+  auto realtime_error = realtime.get_future();
+  servo_thread_ = std::thread([this, realtime = std::move(realtime)]() mutable {
+        realtime.set_value(make_this_thread_realtime(kServoThreadPriority));
+        servo_loop();
+      });
+  warn_unless_realtime("the thread sending ServoJ", realtime_error.get());
   RCLCPP_INFO(
     logger_, "Active: ServoJ every %d ms, at most %llu queued, steps up to %.3f deg/s",
     config_.servo_period_ms, static_cast<unsigned long long>(config_.max_queued_servo),
@@ -703,6 +715,15 @@ bool Nova2sSystem::stop_and_watch_once(const std::string & because)
     config_.stop_timeout_ms,
     feedback_.connected() ? "" : " (the feedback connection is gone, so it cannot be seen)");
   return false;
+}
+
+void Nova2sSystem::warn_unless_realtime(const char * what, int error) const
+{
+  if (error == 0) {return;}
+  RCLCPP_WARN(
+    logger_, "%s runs at ordinary priority, and may wait for a CPU when this machine is busy: "
+    "real-time priority was refused (%s; needs an rtprio limit of %d or more)",
+    what, std::strerror(error), kFeedbackThreadPriority);
 }
 
 void Nova2sSystem::servo_loop()
