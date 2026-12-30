@@ -54,7 +54,7 @@ std::vector<int> realtime_priorities()
 bool allowed_here()
 {
   int error = 0;
-  std::thread([&] {error = make_this_thread_realtime(kFeedbackThreadPriority);}).join();
+  std::thread([&] {error = make_this_thread_realtime(kServoThreadPriority);}).join();
   EXPECT_TRUE(error == 0 || error == EPERM) << std::strerror(error);  // only a refusal is a skip
   return error == 0;
 }
@@ -105,8 +105,8 @@ protected:
 
 TEST(Realtime, StaysBelowTheControlLoopAndTheInterruptThreads)
 {
-  EXPECT_LT(kServoThreadPriority, kFeedbackThreadPriority);
-  EXPECT_LT(kFeedbackThreadPriority, 50);
+  EXPECT_LT(kFeedbackThreadPriority, kServoThreadPriority);
+  EXPECT_LT(kServoThreadPriority, 50);
 }
 
 TEST_F(RealtimeTest, OnlyTheReaderAndTheServoThreadAreRealtimeAndOnlyWhileTheyRun)
@@ -116,7 +116,7 @@ TEST_F(RealtimeTest, OnlyTheReaderAndTheServoThreadAreRealtimeAndOnlyWhileTheyRu
   EXPECT_EQ(realtime_priorities(), std::vector<int>{kFeedbackThreadPriority});
   ASSERT_EQ(hw.on_activate(state), CallbackReturn::SUCCESS);
   EXPECT_EQ(
-    realtime_priorities(), (std::vector<int>{kServoThreadPriority, kFeedbackThreadPriority}));
+    realtime_priorities(), (std::vector<int>{kFeedbackThreadPriority, kServoThreadPriority}));
   follows_a_ramp();
   EXPECT_EQ(hw.on_deactivate(state), CallbackReturn::SUCCESS);
   EXPECT_EQ(fake.count("Stop"), 1u);
@@ -154,7 +154,7 @@ TEST(Realtime, TheHolderOfTheLockIsRaisedToWhoeverWaitsForIt)
   std::atomic<bool> done{false};
   std::atomic<int> holder{0};
   std::thread low([&] {
-      EXPECT_EQ(make_this_thread_realtime(kServoThreadPriority), 0);
+      EXPECT_EQ(make_this_thread_realtime(kFeedbackThreadPriority), 0);
       holder = static_cast<int>(::gettid());
       std::lock_guard<InheritingMutex> lock(mutex);
       held = true;
@@ -162,7 +162,7 @@ TEST(Realtime, TheHolderOfTheLockIsRaisedToWhoeverWaitsForIt)
     });
   while (!held) {std::this_thread::sleep_for(1ms);}
   std::thread high([&] {
-      EXPECT_EQ(make_this_thread_realtime(kFeedbackThreadPriority), 0);
+      EXPECT_EQ(make_this_thread_realtime(kServoThreadPriority), 0);
       std::lock_guard<InheritingMutex> lock(mutex);
     });
   std::this_thread::sleep_for(50ms);
@@ -176,13 +176,13 @@ TEST(Realtime, TheHolderOfTheLockIsRaisedToWhoeverWaitsForIt)
   done = true;
   low.join();
   high.join();
-  EXPECT_EQ(field, std::to_string(-1 - kFeedbackThreadPriority));
+  EXPECT_EQ(field, std::to_string(-1 - kServoThreadPriority));
 }
 
 TEST(Realtime, AFloodOnTheFeedbackPortLeavesTheCpuToTheServoThread)
 {
-  // A peer that sends without end. The reader must rest, say nothing of it as the present, and
-  // stop; and with it at its real-time priority on the same CPU, the thread below it must run.
+  // A peer that sends without end: with the reader at its real-time priority on the same CPU, the
+  // thread that sends ServoJ and Stop() must run all the same, and the reader must end when told.
   const bool allowed = allowed_here();
   cpu_set_t all, one;
   ASSERT_EQ(::sched_getaffinity(0, sizeof(all), &all), 0);
@@ -227,28 +227,7 @@ TEST(Realtime, AFloodOnTheFeedbackPortLeavesTheCpuToTheServoThread)
       "127.0.0.1", ntohs(address.sin_port), 1000, &why, 100, {},
       allowed ? kFeedbackThreadPriority : 0)) << why;
   ::sched_setaffinity(0, sizeof(all), &all);
-  auto voluntary = [] {
-      // Sleeps of every thread but this and the flood's: the reader's rests.
-      std::uint64_t most = 0;
-      DIR * tasks = opendir("/proc/self/task");
-      while (const dirent * entry = readdir(tasks)) {
-        const int tid = std::atoi(entry->d_name);
-        if (tid <= 0 || tid == static_cast<int>(::gettid())) {continue;}
-        std::ifstream status("/proc/self/task/" + std::string(entry->d_name) + "/status");
-        std::string line;
-        while (std::getline(status, line)) {
-          if (line.rfind("voluntary_ctxt_switches:", 0) == 0) {
-            most = std::max<std::uint64_t>(most, std::stoull(line.substr(24)));
-          }
-        }
-      }
-      closedir(tasks);
-      return most;
-    };
-  const auto before = voluntary();
   std::this_thread::sleep_for(500ms);
-  EXPECT_GE(voluntary() - before, 40u);  // about one in 5 ms
-  EXPECT_FALSE(reader.latest());
   const auto began = std::chrono::steady_clock::now();
   reader.stop();
   EXPECT_LT(std::chrono::steady_clock::now() - began, 200ms);
@@ -256,6 +235,6 @@ TEST(Realtime, AFloodOnTheFeedbackPortLeavesTheCpuToTheServoThread)
   flood.join();
   servo.join();
   EXPECT_GE(ticks, 80);
-  if (allowed) {EXPECT_LT(longest_us, 15000);}  // 4 ms at a time, with room for a busy machine
+  if (allowed) {EXPECT_LT(longest_us, 10000);}  // with room for a busy machine
   ::close(server);
 }

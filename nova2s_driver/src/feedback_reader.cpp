@@ -110,12 +110,6 @@ void FeedbackReader::run()
   unsaid_gaps_ = 0;
   bool any_bytes = false;  // the wait for the first packet is no gap
   constexpr int kReadWaitMs = 20;
-  // Bytes that never stop coming must not keep this thread running: it is above the one that sends
-  // ServoJ and Stop() (realtime.hpp), which would not run on this CPU (Codex review, 2026-12-30).
-  // After this long without a wait the drain is cut, and the thread sleeps.
-  constexpr auto kRunAtMost = std::chrono::milliseconds(4);
-  constexpr auto kRest = std::chrono::milliseconds(1);
-  auto running_since = last_returned;  // when it last waited
   while (running_) {
     {
       // All read so far is counted: whatever comes next is read from now on.
@@ -124,10 +118,8 @@ void FeedbackReader::run()
     }
     std::size_t n = 0;
     // Short, so stop() is never kept waiting; staleness is judged by the reader of latest().
-    const auto asked = std::chrono::steady_clock::now();
     auto io = socket_.receive(chunk, sizeof(chunk), &n, kReadWaitMs);
     const auto returned = std::chrono::steady_clock::now();
-    if (returned - asked >= kRest) {running_since = returned;}
     // Kept across reads that time out: the batch read next is still the backlog (Codex, on #2
     // and #3 together, round 5).
     held_up = held_up || returned - last_returned > held_up_after_;
@@ -259,10 +251,7 @@ void FeedbackReader::run()
     // (scheduling, a busy machine) the socket holds a backlog, and its oldest packets would
     // otherwise be stamped "now" and read as the arm's present state (Codex, on #3).
     // Only the newest whole packet becomes latest(); anything older is history.
-    bool cut = false;
     while (running_) {
-      cut = std::chrono::steady_clock::now() - running_since > kRunAtMost;
-      if (cut) {break;}
       std::size_t more = 0;
       auto drained = socket_.receive(chunk, sizeof(chunk), &more, 0);
       const auto drained_at = std::chrono::steady_clock::now();
@@ -284,10 +273,8 @@ void FeedbackReader::run()
     // A pause since those bytes is this thread's, too.
     silence_.reader_late_ms =
       std::chrono::duration<double, std::milli>(last_returned - silence_.since).count();
-    // Cut, there may be newer ones unread: what was read is no present state.
-    const bool history_only = held_up || cut;
-    // And so is the rest, until a drain has reached the end (Codex review, 2026-12-30).
-    held_up = cut;
+    const bool history_only = held_up;
+    held_up = false;
     if (newest && !history_only) {
       std::lock_guard<InheritingMutex> lock(mutex_);
       // Stamped when its read returned, not now: a pause between that and here makes it older,
@@ -300,10 +287,6 @@ void FeedbackReader::run()
     if (unsaid_gap_ && gaps_.try_add(*unsaid_gap_, unsaid_gaps_)) {
       unsaid_gap_.reset();
       unsaid_gaps_ = 0;
-    }
-    if (std::chrono::steady_clock::now() - running_since > kRunAtMost) {
-      std::this_thread::sleep_for(kRest);
-      running_since = std::chrono::steady_clock::now();
     }
   }
 }

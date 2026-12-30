@@ -10,10 +10,11 @@ namespace nova2s_driver
 {
 
 // SCHED_FIFO. Below 50, which the controller manager's loop and the kernel's interrupt threads
-// (the network's too, on a PREEMPT_RT kernel) have: neither may wait for these. The reader
-// above the sender: a ServoJ is judged from the newest packet.
-constexpr int kFeedbackThreadPriority = 46;
-constexpr int kServoThreadPriority = 45;
+// (the network's too, on a PREEMPT_RT kernel) have: neither may wait for these. The sender
+// above the reader: bytes that never stop coming must not keep a ServoJ or a Stop() from going out
+// (Codex review, 2026-12-30). It runs briefly, once a servo period.
+constexpr int kServoThreadPriority = 46;
+constexpr int kFeedbackThreadPriority = 45;
 
 // Puts the calling thread at SCHED_FIFO `priority`. 0, or the errno it was refused with (EPERM:
 // no rtprio limit nor CAP_SYS_NICE), the thread then left as it was. A thread or process it

@@ -723,7 +723,7 @@ void Nova2sSystem::warn_unless_realtime(const char * what, int error) const
   RCLCPP_WARN(
     logger_, "%s runs at ordinary priority, and may wait for a CPU when this machine is busy: "
     "real-time priority was refused (%s; needs an rtprio limit of %d or more)",
-    what, std::strerror(error), kFeedbackThreadPriority);
+    what, std::strerror(error), kServoThreadPriority);
 }
 
 void Nova2sSystem::servo_loop()
