@@ -374,10 +374,9 @@ CallbackReturn Nova2sSystem::on_activate(const rclcpp_lifecycle::State &)
   limits_.period_s = config_.servo_period_ms / 1000.0;
   limits_.max_joint_velocity_deg_s = config_.max_joint_velocity_deg_s;
   limits_.max_queued = config_.max_queued_servo;
-  // The travel, from the URDF's sense into the controller's: controller = direction x URDF.
   for (const auto & m : config_.joints) {
-    limits_.min_deg[m.controller_axis] = m.direction > 0 ? m.min_deg : -m.max_deg;
-    limits_.max_deg[m.controller_axis] = m.direction > 0 ? m.max_deg : -m.min_deg;
+    limits_.min_deg[m.controller_axis] = m.min_deg;
+    limits_.max_deg[m.controller_axis] = m.max_deg;
   }
   // The first command is where the arm IS, so nothing jumps when a controller starts.
   position_commands_rad_ = position_states_rad_;
@@ -531,7 +530,7 @@ std::array<double, 6> Nova2sSystem::to_urdf_rad(const std::array<double, 6> & co
   std::array<double, 6> out{};
   for (std::size_t i = 0; i < 6; ++i) {
     const auto & m = config_.joints[i];
-    out[i] = m.direction * deg_to_rad(controller[m.controller_axis]);
+    out[i] = deg_to_rad(controller[m.controller_axis]);
   }
   return out;
 }
@@ -541,7 +540,7 @@ std::array<double, 6> Nova2sSystem::to_controller_deg(const std::array<double, 6
   std::array<double, 6> out{};
   for (std::size_t i = 0; i < 6; ++i) {
     const auto & m = config_.joints[i];
-    out[m.controller_axis] = m.direction * rad_to_deg(urdf[i]);
+    out[m.controller_axis] = rad_to_deg(urdf[i]);
   }
   return out;
 }

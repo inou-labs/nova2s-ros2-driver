@@ -39,12 +39,11 @@ protected:
     }
   }
 
-  CallbackReturn init(const ParamMap & params, const int (&axes)[6] = {1, 2, 3, 4, 5, 6},
-    const int (&directions)[6] = {1, 1, 1, 1, 1, 1})
+  CallbackReturn init(const ParamMap & params, const int (&axes)[6] = {1, 2, 3, 4, 5, 6})
   {
     hw = std::make_unique<Nova2sSystem>();
     const bool read_only = params.count("read_only") && params.at("read_only") == "true";
-    auto r = hw->on_init(description(params, axes, directions, true, !read_only));
+    auto r = hw->on_init(description(params, axes, true, !read_only));
     if (r != CallbackReturn::SUCCESS) {return r;}
     states = hw->export_state_interfaces();
     commands = hw->export_command_interfaces();
@@ -155,15 +154,15 @@ TEST_F(Nova2sSystemTest, ReportsTheControllersAnglesThroughTheJointMap)
 {
   fake.set_q_deg({10, 20, 30, 40, 50, 60});
   ASSERT_EQ(
-    init(commanding_params(dp(), fp()), {2, 1, 3, 4, 5, 6}, {-1, 1, 1, 1, 1, 1}),
+    init(commanding_params(dp(), fp()), {2, 1, 3, 4, 5, 6}),
     CallbackReturn::SUCCESS);
   ASSERT_TRUE(activate());
   ASSERT_EQ(run(50ms, nullptr), return_type::OK);
-  EXPECT_NEAR(state_of("joint1/position"), rad(-20), 1e-9);
+  EXPECT_NEAR(state_of("joint1/position"), rad(20), 1e-9);
   EXPECT_NEAR(state_of("joint2/position"), rad(10), 1e-9);
   EXPECT_NEAR(state_of("joint6/position"), rad(60), 1e-9);
   // The first command is where the arm is: nothing jumps, nothing is sent.
-  EXPECT_NEAR(commands[0].get_value(), rad(-20), 1e-9);
+  EXPECT_NEAR(commands[0].get_value(), rad(20), 1e-9);
   EXPECT_EQ(fake.count("ServoJ"), 0u);
 }
 
@@ -189,6 +188,16 @@ TEST_F(Nova2sSystemTest, FollowsAMovingCommandAndSendsNothingWhileItIsHeld)
   }
   EXPECT_EQ(hw->on_deactivate(state), CallbackReturn::SUCCESS);
   EXPECT_EQ(fake.count("Stop"), 1u);
+}
+
+TEST_F(Nova2sSystemTest, SendsACommandToTheMappedAxisInItsOwnSense)
+{
+  ASSERT_EQ(init(commanding_params(dp(), fp()), {2, 1, 3, 4, 5, 6}), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_EQ(run(1000ms, ramp), return_type::OK) << hw->fault();
+  EXPECT_NEAR(fake.q_deg()[1], 5.0, 1e-3);
+  EXPECT_NEAR(fake.q_deg()[0], 0.0, 1e-3);
+  EXPECT_EQ(hw->on_deactivate(state), CallbackReturn::SUCCESS);
 }
 
 TEST_F(Nova2sSystemTest, RefusesAStepLongerThanTheLimitAndNeverSendsIt)
@@ -425,14 +434,11 @@ TEST_F(Nova2sSystemTest, ACancelWhoseStopIsRefusedIsAnError)
 
 TEST_F(Nova2sSystemTest, ASlowRampPastTheTravelStopsTheArmAtTheEdge)
 {
-  // joint1 is [-150, 150] in the URDF's sense; mapped with direction -1 onto J1, the
-  // controller axis may go to -150 at most. The ramp is slow: every step is within the limit.
+  // joint1 may travel [-150, 150]. The ramp is slow: every step is within the limit.
   fake.set_q_deg({-148, 0, 0, 0, 0, 0});
-  ASSERT_EQ(
-    init(commanding_params(dp(), fp()), {1, 2, 3, 4, 5, 6}, {-1, 1, 1, 1, 1, 1}),
-    CallbackReturn::SUCCESS);
+  ASSERT_EQ(init_commanding(), CallbackReturn::SUCCESS);
   ASSERT_TRUE(activate());
-  EXPECT_EQ(run(800ms, [](double t) {return 148.0 + 10.0 * t;}), return_type::ERROR);
+  EXPECT_EQ(run(800ms, [](double t) {return -148.0 - 10.0 * t;}), return_type::ERROR);
   EXPECT_NE(hw->fault().find("outside its travel"), std::string::npos) << hw->fault();
   std::this_thread::sleep_for(100ms);
   EXPECT_GE(fake.q_deg()[0], -150.0 - 1e-6);

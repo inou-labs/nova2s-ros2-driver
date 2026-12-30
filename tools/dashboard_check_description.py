@@ -31,7 +31,7 @@ for i in range(1, 7):
               f'<child link="link{i}"/><axis xyz="0 0 1"/>'
               '<limit lower="-6.28" upper="6.28" effort="1" velocity="1"/></joint>')
     joints += (f'<joint name="joint{i}"><param name="controller_axis">{i}</param>'
-               '<param name="direction">1</param><param name="min_deg">-150</param>'
+               '<param name="min_deg">-150</param>'
                '<param name="max_deg">150</param><command_interface name="position"/>'
                '<state_interface name="position"/><state_interface name="velocity"/></joint>')
 # What the dashboard exports, declared as a description should (nova2s_driver/README.md).

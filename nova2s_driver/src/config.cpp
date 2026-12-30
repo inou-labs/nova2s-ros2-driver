@@ -1,9 +1,12 @@
 #include "nova2s_driver/config.hpp"
 
+#include <tinyxml2.h>
+
 #include <algorithm>
 #include <cmath>
 #include <map>
 #include <set>
+#include <sstream>
 
 #include "nova2s_driver/dashboard.hpp"
 #include "nova2s_driver/nova2s_dashboard.hpp"
@@ -124,6 +127,31 @@ struct Reader
     return s;
   }
 };
+
+// Why the URDF does not turn this joint the way the controller counts it, or empty. The driver
+// hands angles across unchanged, so a URDF with Dobot's own axes (0 0 -1) would have every
+// planner compute the motion of a mirrored arm, and nothing later could notice.
+std::string axis_problem(const tinyxml2::XMLDocument & urdf, const std::string & name)
+{
+  const auto * robot = urdf.RootElement();
+  const auto * joint = robot ? robot->FirstChildElement("joint") : nullptr;
+  while (joint && !joint->Attribute("name", name.c_str())) {
+    joint = joint->NextSiblingElement("joint");
+  }
+  if (!joint) {return "is not a joint of the URDF";}
+  if (!joint->Attribute("type", "revolute")) {return "is not a revolute joint in the URDF";}
+  const auto * axis = joint->FirstChildElement("axis");
+  const char * xyz = axis ? axis->Attribute("xyz") : nullptr;
+  double x = 0.0, y = 0.0, z = 0.0;
+  if (xyz) {
+    std::istringstream in{xyz};
+    in >> x >> y >> z;
+    std::string rest;
+    if (in && !(in >> rest) && std::abs(x) < 1e-6 && std::abs(y) < 1e-6 && std::abs(z - 1.0) < 1e-6) {return "";}
+  }
+  return "turns about \"" + std::string(xyz ? xyz : "") + "\" in the URDF, and the real Nova 2s "
+         "turns about 0 0 1 (Dobot's own URDF says 0 0 -1, the wrong way)";
+}
 }  // namespace
 
 std::optional<DriverConfig> parse_config(
@@ -167,18 +195,33 @@ std::optional<DriverConfig> parse_config(
   }
   if (!hw.problem.empty()) {return refuse(hw.problem);}
 
+  tinyxml2::XMLDocument urdf;
+  if (urdf.Parse(info.original_xml.c_str()) != tinyxml2::XML_SUCCESS) {
+    return refuse("the description's URDF cannot be read, so the joints' axes are unknown");
+  }
   std::set<std::size_t> axes;
   for (std::size_t i = 0; i < 6; ++i) {
     const auto & joint = info.joints[i];
     Reader j{joint.parameters, "<joint name=\"" + joint.name + "\"> ", ""};
     auto axis = j.integer("controller_axis", 1, 6);
-    auto direction = j.integer("direction", -1, 1);
     if (!j.problem.empty()) {return refuse(j.problem);}
-    if (*direction == 0) {return refuse(j.where + "direction must be 1 or -1");}
+    const std::string turned = axis_problem(urdf, joint.name);
+    if (!turned.empty()) {return refuse(j.where + turned);}
+    // There is no sign to set (2026-12-30): the URDF turns each joint the way the controller
+    // counts it. A file from before may still say 1. A -1 was the correction for Dobot's
+    // reversed URDF: with the corrected one it would turn the arm the wrong way.
+    const auto old_sign = joint.parameters.find("direction");
+    const auto sign = old_sign == joint.parameters.end() ?
+      std::optional<double>{1.0} : parse_number(old_sign->second);
+    if (!sign || *sign != 1.0) {
+      return refuse(
+        j.where + "direction is no longer a setting (got \"" + old_sign->second + "\"): remove "
+        "it, and use a URDF whose joint axes are 0 0 1");
+    }
     if (!axes.insert(static_cast<std::size_t>(*axis)).second) {
       return refuse(j.where + "controller_axis " + std::to_string(*axis) + " is used twice");
     }
-    c.joints[i] = JointMap{static_cast<std::size_t>(*axis - 1), static_cast<double>(*direction)};
+    c.joints[i] = JointMap{static_cast<std::size_t>(*axis - 1)};
     if (!c.read_only) {
       auto low = j.number("min_deg", -720.0, 720.0);
       auto high = j.number("max_deg", -720.0, 720.0);
