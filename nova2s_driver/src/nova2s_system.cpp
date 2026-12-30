@@ -98,7 +98,7 @@ bool Nova2sSystem::still_as_judged(std::uint64_t command_seq, std::uint64_t pack
   // A fault, a command or a packet that comes after this hold is let go comes after the step
   // was sent, as it may after any send: the next tick sees it.
   if (before_last_check_for_test_) {before_last_check_for_test_();}
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::lock_guard<InheritingMutex> lock(mutex_);
   if (faulted_ || !servo_running_) {return false;}
   const auto sample = feedback_.latest();
   if (!sample || sample->seq != packet_seq) {return false;}
@@ -190,7 +190,7 @@ std::vector<hardware_interface::CommandInterface> Nova2sSystem::export_command_i
 CallbackReturn Nova2sSystem::on_configure(const rclcpp_lifecycle::State &)
 {
   {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<InheritingMutex> lock(mutex_);
     fault_.clear();
   }
   if (stop_unconfirmed_.exchange(false)) {
@@ -387,7 +387,7 @@ CallbackReturn Nova2sSystem::on_activate(const rclcpp_lifecycle::State &)
   position_commands_rad_ = position_states_rad_;
   reading_matcher_.reset();
   {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<InheritingMutex> lock(mutex_);
     latest_command_deg_ = f.q_actual_deg;
     path_.forget();
     bad_command_deg_.reset();
@@ -504,7 +504,7 @@ return_type Nova2sSystem::write(const rclcpp::Time &, const rclcpp::Duration &)
   if (!active_ || config_.read_only) {return return_type::OK;}
   auto command = to_controller_deg(position_commands_rad_);
   const ReadingMatch reading = reading_matcher_.classify(position_commands_rad_);
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::lock_guard<InheritingMutex> lock(mutex_);
   // Counted when what the servo thread would judge changes: a step judged on an older count is
   // not sent (call_servoj; Codex, on #8, round 2).
   if (command != latest_command_deg_ || reading != latest_command_reading_ ||
@@ -533,7 +533,7 @@ return_type Nova2sSystem::write(const rclcpp::Time &, const rclcpp::Duration &)
 
 std::string Nova2sSystem::fault() const
 {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::lock_guard<InheritingMutex> lock(mutex_);
   return fault_;
 }
 
@@ -609,7 +609,7 @@ void Nova2sSystem::note_stop_unconfirmed(bool link_up)
 void Nova2sSystem::raise_fault(const std::string & why, bool send_stop, ArmFaultKind kind)
 {
   {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<InheritingMutex> lock(mutex_);
     // Before faulted_ can be seen: the dashboard never shows this fault without its kind.
     if (!faulted_) {arm_fault_->note(kind);}
     // Nothing more is lent to the dashboard's reads, from the same moment faulted_ is set, before
@@ -630,7 +630,7 @@ void Nova2sSystem::end_servo_thread()
 {
   {
     // In the hold still_as_judged() looks in: once this is let go, no step goes out.
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<InheritingMutex> lock(mutex_);
     servo_running_ = false;
   }
   wake_.notify_all();
@@ -737,7 +737,7 @@ void Nova2sSystem::servo_loop()
     };
   while (true) {
     {
-      std::unique_lock<std::mutex> lock(mutex_);
+      std::unique_lock<InheritingMutex> lock(mutex_);
       wake_.wait_until(lock, next, [this] {return faulted_.load() || !servo_running_.load();});
     }
     // A fault first: a stop that is owed is sent even when the thread is being ended.
@@ -760,7 +760,7 @@ void Nova2sSystem::servo_loop()
     std::array<double, 6> newest;  // what write() handed over last
     double since_s = since_previous_s();
     {
-      std::lock_guard<std::mutex> lock(mutex_);
+      std::lock_guard<InheritingMutex> lock(mutex_);
       command_seq = command_seq_;
       command = newest = latest_command_deg_;
       reading = latest_command_reading_;
@@ -833,7 +833,7 @@ void Nova2sSystem::servo_loop()
       RCLCPP_INFO(logger_, "Resuming from the measured position");
     }
     if (decision.action == ServoAction::kHold && step) {
-      std::lock_guard<std::mutex> lock(mutex_);
+      std::lock_guard<InheritingMutex> lock(mutex_);
       path_.held();
     }
     if (decision.action == ServoAction::kWaitForQueue) {
@@ -854,7 +854,7 @@ void Nova2sSystem::servo_loop()
       }
       {
         // What led to the stop is not taken up again after it (Codex, 2026-12-27).
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::lock_guard<InheritingMutex> lock(mutex_);
         path_.forget();
       }
       history_.parked = true;
@@ -885,7 +885,7 @@ void Nova2sSystem::servo_loop()
     }
     {
       // After a resume the newest command was sent: the path goes on from it.
-      std::lock_guard<std::mutex> lock(mutex_);
+      std::lock_guard<InheritingMutex> lock(mutex_);
       path_.sent(step ? step->at : command_at);
     }
     const DashboardLink::Result & r = *sent;

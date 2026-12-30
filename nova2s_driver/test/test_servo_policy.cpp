@@ -459,9 +459,15 @@ TEST(CommandPath, TheFirstStepAfterANewGoalLastsAsLongAsThePathItCovers)
     decide_servo(
       command, measured, h, 100, step->t_s, kLimits, ReadingMatch::kNo, false,
       step->spans_s).action, ServoAction::kFault);
+  // A command that stood still: the time it stood is no part of the step that starts again.
+  path.sent(step->at);
+  path.held();
+  add(60, 62);
+  EXPECT_DOUBLE_EQ(path.next(0.04, kLimits)->spans_s, 0.0);
+  path.sent(path.next(0.04, kLimits)->at);
   // After a stop the arm is not where the last step went: that step says nothing of the next.
   path.forget();
-  add(16, 16);
+  add(63, 63);
   EXPECT_DOUBLE_EQ(path.next(0.04, kLimits)->spans_s, 0.0);
 }
 

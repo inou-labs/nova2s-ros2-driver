@@ -159,7 +159,9 @@ public:
   // The step up to `at` was sent. Ignored when the path began after it: it was emptied (a new
   // goal) while the reply was waited for, and the step was of the path before.
   void sent(TimePoint at);
-  void held() {sent_to_.reset();}           // the command stands still: the clock starts anew
+  // The command stands still, at the point last sent: the clock starts anew, and the time spent
+  // standing is no part of the next step.
+  void held() {sent_to_.reset(); last_sent_.reset();}
 
 private:
   // By time, not by count: whatever write()'s rate, longer than kMostBehindPeriods.

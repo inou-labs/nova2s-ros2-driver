@@ -16,6 +16,7 @@
 
 #include "nova2s_driver/feedback.hpp"
 #include "nova2s_driver/gap_reporter.hpp"
+#include "nova2s_driver/realtime.hpp"
 #include "nova2s_driver/tcp_socket.hpp"
 
 namespace nova2s_driver
@@ -104,7 +105,7 @@ private:
   std::atomic<bool> running_{false};
   std::atomic<bool> connected_{false};
   std::atomic<std::uint64_t> packets_{0};
-  mutable std::mutex mutex_;
+  mutable InheritingMutex mutex_;  // read() of the hardware takes it too
   std::optional<FeedbackSample> latest_;
   bool marking_ = false;
   double mark_threshold_deg_s_ = 0.0;
