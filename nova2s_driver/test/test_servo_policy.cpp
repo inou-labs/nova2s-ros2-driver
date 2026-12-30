@@ -424,3 +424,58 @@ TEST(CommandPath, SaysHowFarBehindItIsAndCatchesUpByAQuarterAtMost)
   EXPECT_DOUBLE_EQ(step->t_s, 0.08);
   EXPECT_NEAR((step->command_deg[0] - first->command_deg[0]) / step->t_s, 12.5, 1e-3);
 }
+
+TEST(CommandPath, TheFirstStepAfterANewGoalLastsAsLongAsThePathItCovers)
+{
+  // 20 deg/s, 1.5 times below the limit. A goal's first cycle (a reading) empties the path in
+  // motion; the step after it starts at the point last sent, the margin behind the newest.
+  CommandPath path;
+  auto add = [&path](int from, int to) {
+      for (int i = from; i <= to; ++i) {path.add(kStart + i * 8ms, {i * 0.16, 0, 0, 0, 0, 0});}
+    };
+  add(0, 10);
+  const auto before = path.next(0.04, kLimits);  // to 60 ms
+  path.sent(before->at);
+  path.clear();
+  add(15, 15);  // 120 ms
+  const auto step = path.next(0.04, kLimits);
+  EXPECT_DOUBLE_EQ(step->t_s, 0.04);
+  EXPECT_NEAR(step->spans_s, 0.06, 1e-9);
+  ServoHistory h;
+  h.any_sent = true;
+  h.first_sent_id = h.last_sent_id = 100;
+  h.last_sent_deg = before->command_deg;
+  const auto measured = before->command_deg;
+  // A cycle's jitter over the 1.2 deg of 40 ms: no fault, and no faster than the path.
+  auto command = step->command_deg;
+  command[0] += 0.01;
+  const auto d = decide_servo(
+    command, measured, h, 100, step->t_s, kLimits, ReadingMatch::kNo, false, step->spans_s);
+  ASSERT_EQ(d.action, ServoAction::kSend) << d.why;
+  EXPECT_DOUBLE_EQ(d.t_s, 0.06);
+  // Faster than the limit over that time too: refused as ever.
+  command[0] = before->command_deg[0] + 1.81;
+  EXPECT_EQ(
+    decide_servo(
+      command, measured, h, 100, step->t_s, kLimits, ReadingMatch::kNo, false,
+      step->spans_s).action, ServoAction::kFault);
+  // After a stop the arm is not where the last step went: that step says nothing of the next.
+  path.forget();
+  add(16, 16);
+  EXPECT_DOUBLE_EQ(path.next(0.04, kLimits)->spans_s, 0.0);
+}
+
+TEST(ServoPolicy, AStepBackToTheArmIsAStopHoweverLongThePathItCovers)
+{
+  ServoHistory h;
+  h.any_sent = true;
+  h.first_sent_id = 100;
+  h.last_sent_id = 101;
+  h.last_sent_deg = {5, 0, 0, 0, 0, 0};
+  for (double spans_s : {0.0, 0.06, 0.08}) {
+    EXPECT_EQ(
+      decide_servo(
+        {3.6, 0, 0, 0, 0, 0}, {3.5, 0, 0, 0, 0, 0}, h, 100, 0.04, kLimits, ReadingMatch::kNo,
+        false, spans_s).action, ServoAction::kStopHere) << spans_s;
+  }
+}

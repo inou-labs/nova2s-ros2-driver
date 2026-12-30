@@ -389,7 +389,7 @@ CallbackReturn Nova2sSystem::on_activate(const rclcpp_lifecycle::State &)
   {
     std::lock_guard<std::mutex> lock(mutex_);
     latest_command_deg_ = f.q_actual_deg;
-    path_.clear();
+    path_.forget();
     bad_command_deg_.reset();
     latest_command_reading_ = ReadingMatch::kNo;
     hold_seen_ = false;
@@ -820,7 +820,8 @@ void Nova2sSystem::servo_loop()
     const auto & measured = sample->feedback.q_actual_deg;
     auto decision = decide_servo(
       command, measured, history_, sample->feedback.current_command_id, since_s,
-      limits, reading, at_rest(sample->feedback, config_.at_rest_below_deg_s));
+      limits, reading, at_rest(sample->feedback, config_.at_rest_below_deg_s),
+      step ? step->spans_s : 0.0);
     if (decision.action == ServoAction::kResume) {
       // Stop() emptied the queue and the arm is at rest where it was seen: start from there.
       history_ = ServoHistory{};
@@ -854,7 +855,7 @@ void Nova2sSystem::servo_loop()
       {
         // What led to the stop is not taken up again after it (Codex, 2026-12-27).
         std::lock_guard<std::mutex> lock(mutex_);
-        path_.clear();
+        path_.forget();
       }
       history_.parked = true;
       // The newest, not the point of the path judged: only another command resumes.

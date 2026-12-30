@@ -106,10 +106,14 @@ double here_within_deg(const ServoLimits & limits);
 // `since_previous_s`: since the previous ServoJ was sent (or the activation, or the resume).
 // `reading`: from ReadingMatcher. `arm_at_rest`: RunningStatus 0 and every joint slower than
 // at_rest_below_deg_s in the latest packet.
+// `spans_s`: the time on the commands' path the step covers, when longer than since_previous_s
+// (CommandPath::Step::spans_s). The ServoJ is given that long, so it runs at the path's speed;
+// whether a step back is a stop is judged without it.
 ServoDecision decide_servo(
   const std::array<double, 6> & command_deg, const std::array<double, 6> & measured_deg,
   const ServoHistory & history, std::uint64_t current_command_id, double since_previous_s,
-  const ServoLimits & limits, ReadingMatch reading = ReadingMatch::kNo, bool arm_at_rest = true);
+  const ServoLimits & limits, ReadingMatch reading = ReadingMatch::kNo, bool arm_at_rest = true,
+  double spans_s = 0.0);
 
 // Whether every angle, as it is written, is a number inside the travel. write() asks it of each command: one that
 // is not is judged by itself, never skipped between two steps (Codex, 2026-12-27).
@@ -136,12 +140,18 @@ public:
     std::array<double, 6> command_deg{};
     double t_s = 0.0;
     TimePoint at{};  // where on the path the step ends
+    // From the point last sent to `at`. The first step after a new goal emptied the path covers the
+    // margin too: about 1.5T, though T has passed since the ServoJ before.
+    double spans_s = 0.0;
     double behind_s = 0.0;  // how far the step starts behind the newest command, less the margin
   };
 
   static constexpr double kMostBehindPeriods = 6.0;
   void add(TimePoint at, const std::array<double, 6> & command_deg);
+  // The commands so far are no path to go on along (a reading: a new goal, or a hold).
   void clear();
+  // And the arm is no longer where the last step went (a stop, an activation).
+  void forget();
   bool empty() const {return points_.empty();}
   // The next step, or nullopt with no path. `since_previous_s` gives t for a motion that
   // starts (nothing was sent since a hold): as servo_t_s.
@@ -157,6 +167,7 @@ private:
   std::array<double, 6> at(TimePoint when) const;
   std::deque<std::pair<TimePoint, std::array<double, 6>>> points_;
   std::optional<TimePoint> sent_to_;
+  std::optional<TimePoint> last_sent_;  // as sent_to_, kept when the path is emptied
 };
 
 }  // namespace nova2s_driver

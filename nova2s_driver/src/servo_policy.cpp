@@ -34,7 +34,7 @@ double here_within_deg(const ServoLimits & limits)
 ServoDecision decide_servo(
   const std::array<double, 6> & asked_deg, const std::array<double, 6> & measured_deg,
   const ServoHistory & history, std::uint64_t current_command_id, double since_previous_s,
-  const ServoLimits & limits, ReadingMatch reading, bool arm_at_rest)
+  const ServoLimits & limits, ReadingMatch reading, bool arm_at_rest, double spans_s)
 {
   // Every check below is on what will be WRITTEN, not on what was asked.
   std::array<double, 6> command_deg;
@@ -168,9 +168,9 @@ ServoDecision decide_servo(
 
   // REFUSED, NOT CLAMPED. A clamped step makes the arm quietly fall behind the trajectory
   // the controller believes it is following.
-  const double t_s = servo_t_s(since_previous_s, limits);
+  const double t_s = servo_t_s(std::fmax(since_previous_s, spans_s), limits);
   const double allowed_deg = limits.max_joint_velocity_deg_s * t_s;
-  if (largest_step_deg > allowed_deg) {
+  if (largest_step_deg > limits.max_joint_velocity_deg_s * servo_t_s(since_previous_s, limits)) {
     // Except a step BACK TO WHERE THE ARM IS. joint_trajectory_controller holds at the
     // measured state when a goal is cancelled (and starts a preempting goal there), which is
     // behind what was queued. Sending it would reverse the arm at up to the queue's lead per
@@ -181,14 +181,16 @@ ServoDecision decide_servo(
     {
       return {ServoAction::kStopHere, "the controller asked to hold where the arm is"};
     }
-    char why[256];
-    std::snprintf(
-      why, sizeof(why),
-      "J%zu would move %.4f deg in one %.0f ms ServoJ, more than %.4f deg "
-      "(max_joint_velocity_deg_s %.3f x t)",
-      largest_axis + 1, largest_step_deg, t_s * 1000.0, allowed_deg,
-      limits.max_joint_velocity_deg_s);
-    return {ServoAction::kFault, why};
+    if (largest_step_deg > allowed_deg) {
+      char why[256];
+      std::snprintf(
+        why, sizeof(why),
+        "J%zu would move %.4f deg in one %.0f ms ServoJ, more than %.4f deg "
+        "(max_joint_velocity_deg_s %.3f x t)",
+        largest_axis + 1, largest_step_deg, t_s * 1000.0, allowed_deg,
+        limits.max_joint_velocity_deg_s);
+      return {ServoAction::kFault, why};
+    }
   }
 
   if (history.any_sent) {
@@ -254,6 +256,7 @@ void CommandPath::add(TimePoint at, const std::array<double, 6> & command_deg)
 
 void CommandPath::sent(TimePoint at)
 {
+  last_sent_ = at;
   if (!points_.empty() && at >= points_.front().first) {sent_to_ = at;}
 }
 
@@ -261,6 +264,12 @@ void CommandPath::clear()
 {
   points_.clear();
   sent_to_.reset();
+}
+
+void CommandPath::forget()
+{
+  clear();
+  last_sent_.reset();
 }
 
 std::array<double, 6> CommandPath::at(TimePoint when) const
@@ -295,6 +304,7 @@ std::optional<CommandPath::Step> CommandPath::next(
   if (!sent_to_) {
     step.at = std::max(points_.front().first, wanted);
     step.t_s = servo_t_s(since_previous_s, limits);
+    if (last_sent_) {step.spans_s = std::chrono::duration<double>(step.at - *last_sent_).count();}
   } else {
     const double behind_s = std::chrono::duration<double>(wanted - *sent_to_).count();
     // T, and 2T only when far behind (ticks that keep coming late): steps of 2T fill the queue,
