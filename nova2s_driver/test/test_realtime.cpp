@@ -154,7 +154,7 @@ TEST(Realtime, TheHolderOfTheLockIsRaisedToWhoeverWaitsForIt)
   std::atomic<bool> done{false};
   std::atomic<int> holder{0};
   std::thread low([&] {
-      make_this_thread_realtime(kServoThreadPriority);
+      EXPECT_EQ(make_this_thread_realtime(kServoThreadPriority), 0);
       holder = static_cast<int>(::gettid());
       std::lock_guard<InheritingMutex> lock(mutex);
       held = true;
@@ -162,7 +162,7 @@ TEST(Realtime, TheHolderOfTheLockIsRaisedToWhoeverWaitsForIt)
     });
   while (!held) {std::this_thread::sleep_for(1ms);}
   std::thread high([&] {
-      make_this_thread_realtime(49);
+      EXPECT_EQ(make_this_thread_realtime(kFeedbackThreadPriority), 0);
       std::lock_guard<InheritingMutex> lock(mutex);
     });
   std::this_thread::sleep_for(50ms);
@@ -176,12 +176,16 @@ TEST(Realtime, TheHolderOfTheLockIsRaisedToWhoeverWaitsForIt)
   done = true;
   low.join();
   high.join();
-  EXPECT_EQ(field, "-50");
+  EXPECT_EQ(field, std::to_string(-1 - kFeedbackThreadPriority));
 }
 
-TEST(Realtime, AFloodOnTheFeedbackPortDoesNotKeepTheReaderRunning)
+TEST(Realtime, AFloodOnTheFeedbackPortLeavesTheCpuToTheServoThread)
 {
-  // A peer that sends without end. The reader must rest, say nothing of it as the present, and stop.
+  // A peer that sends without end. The reader must rest, say nothing of it as the present, and
+  // stop; and with it at its real-time priority on the same CPU, the thread below it must run.
+  const bool allowed = allowed_here();
+  cpu_set_t all, one;
+  ASSERT_EQ(::sched_getaffinity(0, sizeof(all), &all), 0);
   const int server = ::socket(AF_INET, SOCK_STREAM, 0);
   sockaddr_in address{};
   address.sin_family = AF_INET;
@@ -197,9 +201,32 @@ TEST(Realtime, AFloodOnTheFeedbackPortDoesNotKeepTheReaderRunning)
       while (on) {::send(peer, bytes.data(), bytes.size(), MSG_NOSIGNAL | MSG_DONTWAIT);}
       ::close(peer);
     });
+  CPU_ZERO(&one);
+  for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
+    if (CPU_ISSET(cpu, &all)) {CPU_SET(cpu, &one); break;}
+  }
+  ::sched_setaffinity(0, sizeof(one), &one);  // the two threads started here inherit it
+  std::atomic<int> ticks{0};
+  std::atomic<int> longest_us{0};
+  std::thread servo([&] {
+      if (allowed) {EXPECT_EQ(make_this_thread_realtime(kServoThreadPriority), 0);}
+      auto last = std::chrono::steady_clock::now();
+      while (on) {
+        std::this_thread::sleep_for(1ms);
+        const auto now = std::chrono::steady_clock::now();
+        longest_us = std::max<int>(
+          longest_us, std::chrono::duration_cast<std::chrono::microseconds>(now - last).count());
+        last = now;
+        ++ticks;
+      }
+    });
   FeedbackReader reader;
   std::string why;
-  ASSERT_TRUE(reader.start("127.0.0.1", ntohs(address.sin_port), 1000, &why)) << why;
+  ASSERT_TRUE(
+    reader.start(
+      "127.0.0.1", ntohs(address.sin_port), 1000, &why, 100, {},
+      allowed ? kFeedbackThreadPriority : 0)) << why;
+  ::sched_setaffinity(0, sizeof(all), &all);
   auto voluntary = [] {
       // Sleeps of every thread but this and the flood's: the reader's rests.
       std::uint64_t most = 0;
@@ -227,5 +254,8 @@ TEST(Realtime, AFloodOnTheFeedbackPortDoesNotKeepTheReaderRunning)
   EXPECT_LT(std::chrono::steady_clock::now() - began, 200ms);
   on = false;
   flood.join();
+  servo.join();
+  EXPECT_GE(ticks, 80);
+  if (allowed) {EXPECT_LT(longest_us, 15000);}  // 4 ms at a time, with room for a busy machine
   ::close(server);
 }

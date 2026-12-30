@@ -203,14 +203,14 @@ private:
 
   void worker_loop();
   Outcome run(const Request & request);
-  Outcome power(RequestKind kind, std::unique_lock<std::mutex> & lock);
+  Outcome power(RequestKind kind, std::unique_lock<InheritingMutex> & lock);
   Outcome drag(bool start);
   Outcome request_control();
   // Sends `sentence` (from `from`, at rest when `need_rest`) and watches 30004 for `wanted`
   // with enable_status `enabled`, within power_timeout_ms.
   Outcome change_mode(const std::string & sentence, std::uint64_t from, std::uint64_t wanted,
     bool enabled, bool need_rest);
-  Outcome clear_error(std::unique_lock<std::mutex> & lock);
+  Outcome clear_error(std::unique_lock<InheritingMutex> & lock);
   // Watches 30004 from `since` for `window_ms`, stopping the arm at the first motion. Every
   // gap longer than stale_after_ms ends it as not seen.
   enum class Watch { kStillAtRest, kMovedAndStopTried, kNotSeen };

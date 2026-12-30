@@ -210,7 +210,7 @@ CallbackReturn Nova2sDashboard::on_configure(const rclcpp_lifecycle::State &)
   bool opened;
   bool not_tcp = false;
   {
-    std::lock_guard<std::mutex> lock(link_->mutex);
+    std::lock_guard<InheritingMutex> lock(link_->mutex);
     opened = open_shared_link(
       *link_, config_.robot_ip, config_.dashboard_port, config_.connect_timeout_ms, &why,
       &not_tcp);
@@ -469,7 +469,7 @@ bool Nova2sDashboard::still_fresh(const FeedbackSample & sample) const
 
 bool Nova2sDashboard::arm_servoing() const
 {
-  std::lock_guard<std::mutex> lock(link_->mutex);
+  std::lock_guard<InheritingMutex> lock(link_->mutex);
   return link_->servoing;
 }
 
@@ -587,7 +587,7 @@ void Nova2sDashboard::look_for_alarm_ids()
   } done{this};
   std::optional<FeedbackSample> before;
   if (arm_servoing()) {before = fresh_sample();}
-  std::unique_lock<std::mutex> lock(link_->mutex);
+  std::unique_lock<InheritingMutex> lock(link_->mutex);
   int timeout_ms = config_.reply_timeout_ms;
   if (link_->servoing) {
     std::string why;
@@ -651,7 +651,7 @@ Nova2sDashboard::Outcome Nova2sDashboard::run(const Request & request)
   std::optional<FeedbackSample> before;
   if (a_read && arm_servoing()) {before = fresh_sample();}
   // Held to the last reading: the arm cannot activate in the middle of a request.
-  std::unique_lock<std::mutex> lock(link_->mutex);
+  std::unique_lock<InheritingMutex> lock(link_->mutex);
   if (link_->servoing) {
     if (!a_read) {return {RequestResult::kArmServoing, kNan, 0};}
     std::string why;
@@ -693,7 +693,7 @@ Nova2sDashboard::Outcome Nova2sDashboard::run(const Request & request)
 }
 
 Nova2sDashboard::Outcome Nova2sDashboard::power(
-  RequestKind kind, std::unique_lock<std::mutex> &)
+  RequestKind kind, std::unique_lock<InheritingMutex> &)
 {
   const bool enable = kind == RequestKind::kEnable;
   return change_mode(
@@ -946,7 +946,7 @@ Nova2sDashboard::Watch Nova2sDashboard::watch_at_rest(
   }
 }
 
-Nova2sDashboard::Outcome Nova2sDashboard::clear_error(std::unique_lock<std::mutex> &)
+Nova2sDashboard::Outcome Nova2sDashboard::clear_error(std::unique_lock<InheritingMutex> &)
 {
   auto s = fresh_sample();
   if (!s) {return {RequestResult::kNoFeedback, kNan, 0};}

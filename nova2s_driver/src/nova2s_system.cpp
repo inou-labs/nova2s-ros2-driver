@@ -46,7 +46,7 @@ Nova2sSystem::~Nova2sSystem()
 DashboardLink::Result Nova2sSystem::call(const std::string & command, int timeout_ms)
 {
   if (!link_) {return DashboardLink::Result{};}
-  std::lock_guard<std::mutex> lock(link_->mutex);
+  std::lock_guard<InheritingMutex> lock(link_->mutex);
   return link_->link.call(command, timeout_ms);
 }
 
@@ -55,7 +55,7 @@ std::optional<DashboardLink::Result> Nova2sSystem::call_servoj(
 {
   if (!link_) {return DashboardLink::Result{};}
   if (before_servoj_for_test_) {before_servoj_for_test_();}
-  std::unique_lock<std::mutex> lock(link_->mutex, std::try_to_lock);
+  std::unique_lock<InheritingMutex> lock(link_->mutex, std::try_to_lock);
   bool waited = false;
   if (!lock.owns_lock()) {
     lock.lock();
@@ -111,7 +111,7 @@ bool Nova2sSystem::still_as_judged(std::uint64_t command_seq, std::uint64_t pack
 void Nova2sSystem::done_servoing()
 {
   if (!link_) {return;}
-  std::lock_guard<std::mutex> lock(link_->mutex);
+  std::lock_guard<InheritingMutex> lock(link_->mutex);
   if (link_->servo_owner == this) {
     link_->servoing = false;
     link_->servo_owner = nullptr;
@@ -122,7 +122,7 @@ void Nova2sSystem::release_link(bool close)
 {
   if (!link_) {return;}
   {
-    std::lock_guard<std::mutex> lock(link_->mutex);
+    std::lock_guard<InheritingMutex> lock(link_->mutex);
     const bool mine = link_->servo_owner == this;
     if (mine) {
       link_->servoing = false;
@@ -235,7 +235,7 @@ CallbackReturn Nova2sSystem::on_configure(const rclcpp_lifecycle::State &)
     bool opened;
     bool not_tcp = false;
     {
-      std::lock_guard<std::mutex> lock(link_->mutex);
+      std::lock_guard<InheritingMutex> lock(link_->mutex);
       opened = open_shared_link(
         *link_, config_.robot_ip, config_.dashboard_port, config_.connect_timeout_ms, &why,
         &not_tcp);
@@ -309,7 +309,7 @@ CallbackReturn Nova2sSystem::on_activate(const rclcpp_lifecycle::State &)
     RCLCPP_ERROR(logger_, "Not activating: the command port is not open; configure again");
     return CallbackReturn::FAILURE;
   }
-  std::unique_lock<std::mutex> link_lock(link_->mutex);
+  std::unique_lock<InheritingMutex> link_lock(link_->mutex);
   if (link_->servoing) {
     RCLCPP_ERROR(logger_, "Not activating: another arm component servos on this controller");
     return CallbackReturn::FAILURE;
@@ -654,7 +654,7 @@ bool Nova2sSystem::stop_and_watch(const std::string & because)
   if (stopped && mine) {
     // Stop() took the queue away and the arm was seen at rest: nothing of ours is queued (as
     // the servo loop's resume assumes).
-    std::lock_guard<std::mutex> lock(link_->mutex);
+    std::lock_guard<InheritingMutex> lock(link_->mutex);
     link_->servo.any_sent = false;
     link_->servo_stopping = false;
   }
@@ -832,7 +832,9 @@ void Nova2sSystem::servo_loop()
         limits, reading, at_rest(sample->feedback, config_.at_rest_below_deg_s));
       RCLCPP_INFO(logger_, "Resuming from the measured position");
     }
-    if (decision.action == ServoAction::kHold && step) {
+    // A command that stood still, or the controller holding where the arm was read. Not a command
+    // that is a reading for its first cycle: a goal may be starting there.
+    if (decision.action == ServoAction::kHold && (step || reading == ReadingMatch::kHeld)) {
       std::lock_guard<InheritingMutex> lock(mutex_);
       path_.held();
     }

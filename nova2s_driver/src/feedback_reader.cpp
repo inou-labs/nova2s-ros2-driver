@@ -286,7 +286,8 @@ void FeedbackReader::run()
       std::chrono::duration<double, std::milli>(last_returned - silence_.since).count();
     // Cut, there may be newer ones unread: what was read is no present state.
     const bool history_only = held_up || cut;
-    held_up = false;
+    // And so is the rest, until a drain has reached the end (Codex review, 2026-12-30).
+    held_up = cut;
     if (newest && !history_only) {
       std::lock_guard<InheritingMutex> lock(mutex_);
       // Stamped when its read returned, not now: a pause between that and here makes it older,
