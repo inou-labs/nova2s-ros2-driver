@@ -9,13 +9,62 @@ TEST(Config, ReadsACompleteDescription)
 {
   std::string why;
   auto c = parse_config(
-    description(commanding_params(1, 2), {6, 5, 4, 3, 2, 1}, {1, -1, 1, 1, 1, 1}), &why);
+    description(commanding_params(1, 2), {6, 5, 4, 3, 2, 1}), &why);
   ASSERT_TRUE(c) << why;
   EXPECT_FALSE(c->read_only);
   EXPECT_EQ(c->servo_period_ms, 40);
   EXPECT_EQ(c->joints[0].controller_axis, 5u);
-  EXPECT_EQ(c->joints[1].direction, -1.0);
   EXPECT_EQ(c->dashboard_port, 1);
+}
+
+// The sign was the correction for Dobot's reversed URDF. A file that still carries it would turn
+// the arm the wrong way with the corrected one, so it must not start.
+TEST(Config, RefusesASignLeftFromBefore)
+{
+  auto info = description(commanding_params(1, 2));
+  std::string why;
+  for (const char * same : {"1", "1.0"}) {
+    info.joints[1].parameters["direction"] = same;
+    EXPECT_TRUE(parse_config(info, &why)) << why;
+  }
+  for (const char * old : {"-1", "0", ""}) {
+    info.joints[1].parameters["direction"] = old;
+    EXPECT_FALSE(parse_config(info, &why)) << old;
+    EXPECT_NE(why.find("direction"), std::string::npos) << why;
+  }
+}
+
+// Dobot's own URDF: with it every planner computes a mirrored arm, read only or not.
+TEST(Config, RefusesAUrdfThatTurnsAJointTheWrongWay)
+{
+  const std::string right = "<axis xyz=\"0 0 1\"/>";
+  for (const char * wrong : {"<axis xyz=\"0 0 -1\"/>", "<axis xyz=\"0 1 0\"/>",
+      "<axis xyz=\"0 0 1 -1\"/>", ""})
+  {
+    auto info = description(commanding_params(1, 2));
+    const auto at = info.original_xml.rfind(right);  // joint6 alone
+    ASSERT_NE(at, std::string::npos);
+    info.original_xml.replace(at, right.size(), wrong);
+    std::string why;
+    EXPECT_FALSE(parse_config(info, &why)) << wrong;
+    EXPECT_NE(why.find("joint6"), std::string::npos) << why;
+    EXPECT_NE(why.find("0 0 1"), std::string::npos) << why;
+  }
+  // Read only too: it would show a mirrored arm.
+  auto params = commanding_params(1, 2);
+  params["read_only"] = "true";
+  auto info = description(params, {1, 2, 3, 4, 5, 6}, true, false);
+  std::string why;
+  EXPECT_TRUE(parse_config(info, &why)) << why;
+  info.original_xml.replace(info.original_xml.find(right), right.size(), "<axis xyz=\"0 0 -1\"/>");
+  EXPECT_FALSE(parse_config(info, &why));
+  info = description(commanding_params(1, 2));
+  info.original_xml.replace(info.original_xml.find("revolute"), 8, "prismatic");
+  EXPECT_FALSE(parse_config(info, &why));
+  EXPECT_NE(why.find("revolute"), std::string::npos) << why;
+  info = description(commanding_params(1, 2));
+  info.original_xml.clear();
+  EXPECT_FALSE(parse_config(info, &why));
 }
 
 TEST(Config, HasNoDefaultForWhatTheVendorDoesNotPublish)
@@ -62,7 +111,7 @@ TEST(Config, ReadOnlyNeedsNoMotionSettings)
     {"connect_timeout_ms", "2000"}};
   std::string why;
   auto c = parse_config(
-    description(params, {1, 2, 3, 4, 5, 6}, {1, 1, 1, 1, 1, 1}, true, false), &why);
+    description(params, {1, 2, 3, 4, 5, 6}, true, false), &why);
   ASSERT_TRUE(c) << why;
   EXPECT_TRUE(c->read_only);
   // A read-only description that still declares something to command is refused.
@@ -76,7 +125,7 @@ TEST(Config, CommandingNeedsThePositionCommandInterface)
   EXPECT_FALSE(
     parse_config(
       description(
-        commanding_params(1, 2), {1, 2, 3, 4, 5, 6}, {1, 1, 1, 1, 1, 1}, true, false), &why));
+        commanding_params(1, 2), {1, 2, 3, 4, 5, 6}, true, false), &why));
   EXPECT_NE(why.find("position"), std::string::npos) << why;
 }
 
@@ -85,9 +134,6 @@ TEST(Config, RefusesABadJointMap)
   std::string why;
   EXPECT_FALSE(parse_config(description(commanding_params(1, 2), {1, 1, 3, 4, 5, 6}), &why));
   EXPECT_NE(why.find("used twice"), std::string::npos);
-  EXPECT_FALSE(
-    parse_config(
-      description(commanding_params(1, 2), {1, 2, 3, 4, 5, 6}, {1, 0, 1, 1, 1, 1}), &why));
   EXPECT_FALSE(parse_config(description(commanding_params(1, 2), {1, 2, 3, 4, 5, 7}), &why));
 }
 
@@ -107,7 +153,7 @@ TEST(Config, NeedsVelocityState)
   std::string why;
   EXPECT_FALSE(
     parse_config(
-      description(commanding_params(1, 2), {1, 2, 3, 4, 5, 6}, {1, 1, 1, 1, 1, 1}, false),
+      description(commanding_params(1, 2), {1, 2, 3, 4, 5, 6}, false),
       &why));
 }
 
@@ -150,6 +196,6 @@ TEST(Config, IdleStaleAfterMsIsFiveHundredWhenLeftOutAndNeverBelowStaleAfterMs)
     {"idle_stale_after_ms", "80"}, {"connect_timeout_ms", "2000"}};
   EXPECT_FALSE(
     parse_config(
-      description(read_only, {1, 2, 3, 4, 5, 6}, {1, 1, 1, 1, 1, 1}, true, false), &why));
+      description(read_only, {1, 2, 3, 4, 5, 6}, true, false), &why));
   EXPECT_NE(why.find("below stale_after_ms"), std::string::npos) << why;
 }

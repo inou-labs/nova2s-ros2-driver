@@ -73,20 +73,22 @@ hardware:
   # moving arm.
   stop_timeout_ms: 1000
 
-# Which controller axis (J1..J6) each URDF joint is, and its sign:
-#   URDF joint = direction x controller axis.
-# PROPOSAL: the same order and sign. Dobot's own ROS 2 driver sends the URDF's joint1..6 to
-# J1..J6 unchanged, but nobody has checked it on this arm yet.
+# Which controller axis (J1..J6) each URDF joint is. PROPOSAL: the same order; nobody has
+# checked it on this arm yet.
+# There is no sign to set: the URDF must turn each joint the way the controller counts it
+# (axis 0 0 1). Dobot's own nova2s URDF says 0 0 -1 on all six, and the real arm was seen to
+# turn the other way (2026-09-21 J1, 2026-09-23 J2..J6); inou-powder-grinding-ros2 carries the
+# corrected one.
 #
-# min_deg / max_deg: the travel a command may ask for, in degrees in the URDF's sense (only
+# min_deg / max_deg: the travel a command may ask for, in degrees (only
 # read when commanding). A target outside it stops the arm, however slowly it is approached;
 # an arm outside it is not activated. PROPOSAL: the limits in Dobot's URDF (joint1/5/6
 # +-360, joint2/3 +-150, joint4 +-152), not checked against the datasheet. Narrow them to
 # what the cell allows (cables, the mortar, the table).
 joints:
-  joint1: {controller_axis: 1, direction: 1, min_deg: -360, max_deg: 360}
-  joint2: {controller_axis: 2, direction: 1, min_deg: -150, max_deg: 150}
-  joint3: {controller_axis: 3, direction: 1, min_deg: -150, max_deg: 150}
-  joint4: {controller_axis: 4, direction: 1, min_deg: -152, max_deg: 152}
-  joint5: {controller_axis: 5, direction: 1, min_deg: -360, max_deg: 360}
-  joint6: {controller_axis: 6, direction: 1, min_deg: -360, max_deg: 360}
+  joint1: {controller_axis: 1, min_deg: -360, max_deg: 360}
+  joint2: {controller_axis: 2, min_deg: -150, max_deg: 150}
+  joint3: {controller_axis: 3, min_deg: -150, max_deg: 150}
+  joint4: {controller_axis: 4, min_deg: -152, max_deg: 152}
+  joint5: {controller_axis: 5, min_deg: -360, max_deg: 360}
+  joint6: {controller_axis: 6, min_deg: -360, max_deg: 360}

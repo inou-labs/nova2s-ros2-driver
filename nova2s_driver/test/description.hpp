@@ -33,10 +33,10 @@ inline ParamMap commanding_params(int dashboard_port, int feedback_port)
   };
 }
 
-// axes[i] / directions[i] for joint i+1.
+// axes[i] for joint i+1.
 inline hardware_interface::HardwareInfo description(
   const ParamMap & hardware, const int (&axes)[6] = {1, 2, 3, 4, 5, 6},
-  const int (&directions)[6] = {1, 1, 1, 1, 1, 1}, bool velocity_state = true,
+  bool velocity_state = true,
   bool command_interface = true)
 {
   std::string urdf =
@@ -59,7 +59,6 @@ inline hardware_interface::HardwareInfo description(
   for (int i = 0; i < 6; ++i) {
     urdf += "<joint name=\"joint" + std::to_string(i + 1) + "\">"
       "<param name=\"controller_axis\">" + std::to_string(axes[i]) + "</param>"
-      "<param name=\"direction\">" + std::to_string(directions[i]) + "</param>"
       "<param name=\"min_deg\">-150</param><param name=\"max_deg\">150</param>" +
       std::string(command_interface ? "<command_interface name=\"position\"/>" : "") +
       "<state_interface name=\"position\"/>";

@@ -125,7 +125,7 @@ protected:
   {
     arm = std::make_unique<Nova2sSystem>();
     ASSERT_EQ(
-      arm->on_init(description(params, {1, 2, 3, 4, 5, 6}, {1, 1, 1, 1, 1, 1}, true, commanding)),
+      arm->on_init(description(params, {1, 2, 3, 4, 5, 6}, true, commanding)),
       CallbackReturn::SUCCESS);
     arm_states = arm->export_state_interfaces();
     arm_commands = arm->export_command_interfaces();

@@ -27,8 +27,7 @@ constexpr int kMaxIdleStaleMs = 5000;
 struct JointMap
 {
   std::size_t controller_axis = 0;  // 0-based index into the controller's J1..J6
-  double direction = 1.0;           // +1 or -1: URDF joint = direction x controller axis
-  // The travel a command may ask for, in degrees in the URDF's sense. No default; only read
+  // The travel a command may ask for, in degrees. No default; only read
   // when commanding. A target outside it stops the arm.
   double min_deg = 0.0;
   double max_deg = 0.0;
