@@ -29,6 +29,7 @@
 #include "nova2s_driver/feedback_reader.hpp"
 #include "nova2s_driver/shared_link.hpp"
 #include "nova2s_driver/servo_policy.hpp"
+#include "nova2s_driver/realtime.hpp"
 #include "hardware_interface/system_interface.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp_lifecycle/state.hpp"
@@ -80,6 +81,8 @@ private:
   std::array<double, 6> to_controller_deg(const std::array<double, 6> & urdf_rad) const;
 
   void servo_loop();
+  // Says that `what` runs at ordinary priority, when `error` (realtime.hpp) is not 0.
+  void warn_unless_realtime(const char * what, int error) const;
   void forget_the_state();
   // `kind` goes to the process's record for the dashboard to show (arm_fault.hpp): the first
   // fault's kind is kept, as fault_ keeps its reason.
@@ -144,10 +147,10 @@ private:
   std::atomic<bool> stop_unconfirmed_{false};
   std::shared_ptr<ArmFaultRecord> arm_fault_;  // set in on_init, for this robot_ip
 
-  mutable std::mutex mutex_;
+  mutable InheritingMutex mutex_;  // read() and write() take it too
   // The servo thread waits on it between ticks and a fault wakes it. Per instance, with
   // mutex_: two hardware components in one process must not share one (Codex, on #3).
-  std::condition_variable wake_;
+  std::condition_variable_any wake_;
   std::array<double, 6> latest_command_deg_{};  // controller order, handed to the servo thread
   ReadingMatch latest_command_reading_ = ReadingMatch::kNo;  // with it
   bool hold_seen_ = false;  // a kHeld since the servo thread last looked

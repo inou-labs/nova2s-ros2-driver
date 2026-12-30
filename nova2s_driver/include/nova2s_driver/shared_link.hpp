@@ -26,13 +26,14 @@
 #include <string>
 
 #include "nova2s_driver/dashboard_link.hpp"
+#include "nova2s_driver/realtime.hpp"
 
 namespace nova2s_driver
 {
 
 struct SharedLink
 {
-  std::mutex mutex;
+  InheritingMutex mutex;  // the thread that sends ServoJ and Stop() waits for the dashboard here
   DashboardLink link;     // guarded by mutex
   bool servoing = false;  // guarded by mutex
   // Which arm component servos: only it may say it has stopped. Another arm on the same
