@@ -29,6 +29,12 @@ public:
   struct Knobs
   {
     std::atomic<int> servoj_reply_delay_ms{0};
+    // The controller's own pause (about every 50 s on the real arm): on this ServoJ (1 = the
+    // first) the reply comes pause_reply_ms late and 30004 is quiet for pause_feedback_ms.
+    std::atomic<int> pause_on_servoj{-1};
+    std::atomic<int> pause_reply_ms{0};
+    std::atomic<int> pause_feedback_ms{0};
+    std::atomic<int> pauses{0};                 // how many pauses were made
     std::atomic<int> swallow_servoj_after{-1};  // answer this many ServoJ, then run but never answer
     std::atomic<int> servoj_error_id{0};        // answer ServoJ with this ErrorID and do not run it
     std::atomic<int> stop_reply_delay_ms{0};
@@ -145,6 +151,8 @@ private:
   std::chrono::steady_clock::time_point enabled_changes_at_{};
   bool enabled_next_ = true;
   bool dragging_ = false;  // BACKDRIVE while enabled
+  std::atomic<int> servoj_read_{0};
+  std::atomic<std::int64_t> quiet_until_ns_{0};   // steady clock; see Knobs::pause_on_servoj
   std::chrono::steady_clock::time_point silent_from_ = std::chrono::steady_clock::time_point::max();
   std::array<bool, 17> outputs_{};  // 1-based
   std::array<bool, 17> inputs_{};
