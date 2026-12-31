@@ -51,6 +51,8 @@ jobs:
           colcon build --event-handlers console_direct- --cmake-args -DBUILD_TESTING=ON
           colcon test --event-handlers console_direct+ --return-code-on-test-failure
           colcon test-result --verbose
+      - name: tools (fake controller on 127.0.0.1)
+        run: python3 -m unittest discover -s src/nova2s-ros2-driver/tools/test
 
   dashboard-e2e:
     # コンテナのネットワークを外してから走らせる（tools/ci-dashboard-e2e.sh）。
