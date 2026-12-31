@@ -237,6 +237,66 @@ TEST_F(Nova2sSystemTest, StopsAndNeverResendsWhenServoJIsNotAnswered)
   EXPECT_EQ(fake.count("Stop"), 1u) << "the stop owed was sent once";
 }
 
+// The controller itself says nothing for a moment about every 50 s: on the real arm 30004 was
+// silent for 35-66 ms and a ServoJ was not answered within 40 ms (2026-12-31).
+struct ControllerPause
+{
+  const char * reply_timeout_ms;
+  const char * stale_after_ms;
+  const char * fault;  // "" goes on
+};
+
+class Nova2sControllerPause : public Nova2sSystemTest,
+  public ::testing::WithParamInterface<ControllerPause> {};
+
+TEST_P(Nova2sControllerPause, IsRiddenOutOnlyWithinBothWaits)
+{
+  auto params = commanding_params(dp(), fp());
+  params["reply_timeout_ms"] = GetParam().reply_timeout_ms;
+  params["stale_after_ms"] = GetParam().stale_after_ms;
+  fake.knobs.pause_on_servoj = 5;
+  fake.knobs.pause_reply_ms = 75;
+  fake.knobs.pause_feedback_ms = 66;
+  ASSERT_EQ(init(params), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  const auto ran = run(1200ms, [](double t) {return std::min(10.0, 20.0 * t);});
+  EXPECT_EQ(fake.knobs.pauses, 1) << "the pause never came";
+  if (*GetParam().fault) {
+    EXPECT_EQ(ran, return_type::ERROR);
+    EXPECT_NE(hw->fault().find(GetParam().fault), std::string::npos) << hw->fault();
+    EXPECT_EQ(hw->on_error(state), CallbackReturn::SUCCESS);
+    return;
+  }
+  EXPECT_EQ(ran, return_type::OK) << hw->fault();
+  EXPECT_EQ(fake.count("Stop"), 0u);
+  EXPECT_NEAR(fake.q_deg()[0], 10.0, 1e-3) << "the whole path was not driven";
+  EXPECT_EQ(hw->on_deactivate(state), CallbackReturn::SUCCESS);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+  Waits, Nova2sControllerPause, ::testing::Values(
+    ControllerPause{"100", "100", ""},
+    ControllerPause{"40", "100", "no reply to ServoJ"},
+    ControllerPause{"100", "50", "ms old"}));
+
+TEST_F(Nova2sSystemTest, ALongerWaitStillStopsAndTheArmGoesNoFurtherThanItsQueue)
+{
+  auto params = commanding_params(dp(), fp());
+  params["reply_timeout_ms"] = "100";
+  fake.knobs.swallow_servoj_after = 3;
+  ASSERT_EQ(init(params), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  EXPECT_EQ(run(1000ms, [](double t) {return std::min(15.0, 20.0 * t);}), return_type::ERROR);
+  EXPECT_NE(hw->fault().find("within 100 ms"), std::string::npos) << hw->fault();
+  std::this_thread::sleep_for(200ms);
+  EXPECT_EQ(fake.count("ServoJ"), 4u) << "the unanswered ServoJ was followed by another";
+  EXPECT_EQ(fake.count("Stop"), 1u);
+  EXPECT_FALSE(fake.running());
+  // Four ServoJ of at most 2T (80 ms) at 20 deg/s.
+  EXPECT_LE(fake.q_deg()[0], 4 * 0.080 * 20.0 + 0.1);
+  EXPECT_EQ(hw->on_error(state), CallbackReturn::SUCCESS);
+}
+
 TEST_F(Nova2sSystemTest, SaysWhenTheFirmwareDoesNotKnowServoJ)
 {
   fake.knobs.servoj_error_id = -10000;

@@ -67,8 +67,12 @@ hardware:
   # Below this joint speed, with RunningStatus 0 in two packets in a row, the arm is seen
   # at rest after Stop(). Measure it on the stationary arm (bench step 2).
   at_rest_below_deg_s: 0.5
-  # A ServoJ not answered within this stops the arm and ends the activation.
-  reply_timeout_ms: 40
+  # A ServoJ not answered within this stops the arm and ends the activation. 40 until
+  # 2026-12-31: this controller says nothing for a moment about every 50 s (30004 silent for
+  # 35-66 ms), and a jog on the real arm was ended by it. How late that reply was is not known.
+  # A connection really lost is noticed up to 60 ms later than at 40; how far the arm runs on
+  # is bounded by the queue (max_queued_servo), as before.
+  reply_timeout_ms: 100
   # How long Stop() and the arm coming to rest are watched. Stop() took up to 419 ms on a
   # moving arm.
   stop_timeout_ms: 1000

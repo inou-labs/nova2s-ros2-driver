@@ -199,7 +199,15 @@ void FakeNova2s::serve_dashboard(int fd)
       if (!sentence.empty() && sentence.back() == '\r') {sentence.pop_back();}
       bool reply = true;
       int delay_ms = 0;
-      if (sentence.rfind("ServoJ(", 0) == 0) {delay_ms = knobs.servoj_reply_delay_ms;}
+      if (sentence.rfind("ServoJ(", 0) == 0) {
+        delay_ms = knobs.servoj_reply_delay_ms;
+        if (++servoj_read_ == knobs.pause_on_servoj) {
+          delay_ms = knobs.pause_reply_ms;
+          quiet_until_ns_ = (std::chrono::steady_clock::now().time_since_epoch() +
+            std::chrono::milliseconds(knobs.pause_feedback_ms)).count();
+          ++knobs.pauses;
+        }
+      }
       if (sentence == "Stop()") {delay_ms = knobs.stop_reply_delay_ms;}
       if (sentence == "ClearError()") {delay_ms = knobs.clear_reply_delay_ms;}
       if (sentence == "GetErrorID()") {delay_ms = knobs.error_id_reply_delay_ms;}
@@ -395,6 +403,9 @@ void FakeNova2s::accept_feedback()
     {
       std::lock_guard<std::mutex> lock(mutex_);
       if (std::chrono::steady_clock::now() >= silent_from_) {continue;}
+      if (std::chrono::steady_clock::now().time_since_epoch().count() < quiet_until_ns_) {
+        continue;
+      }
     }
     Feedback f;
     std::vector<int> clients;
