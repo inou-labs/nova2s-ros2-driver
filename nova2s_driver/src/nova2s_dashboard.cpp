@@ -85,12 +85,8 @@ std::string result_name(RequestResult r)
 }
 }  // namespace
 
-std::string why_not_lent(
-  const SharedLink::Servo & servo, bool faulted, bool stopping, const FeedbackSample & sample,
-  double at_rest_below_deg_s)
+std::string why_still_queued(const SharedLink::Servo & servo, const FeedbackSample & sample)
 {
-  if (faulted) {return "the arm hardware has faulted";}
-  if (stopping) {return "the arm hardware is stopping the arm";}
   const Feedback & f = sample.feedback;
   if (servo.any_sent) {
     // Judged on a packet that came two servo periods after the last ServoJ went out: the packet
@@ -105,6 +101,18 @@ std::string why_not_lent(
              std::to_string(servo.last_sent_id) + ")";
     }
   }
+  return "";
+}
+
+std::string why_not_lent(
+  const SharedLink::Servo & servo, bool faulted, bool stopping, const FeedbackSample & sample,
+  double at_rest_below_deg_s)
+{
+  if (faulted) {return "the arm hardware has faulted";}
+  if (stopping) {return "the arm hardware is stopping the arm";}
+  std::string queued = why_still_queued(servo, sample);
+  if (!queued.empty()) {return queued;}
+  const Feedback & f = sample.feedback;
   if (!still(f, at_rest_below_deg_s)) {return "the arm is not at rest";}
   return "";
 }

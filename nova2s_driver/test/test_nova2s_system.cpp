@@ -648,6 +648,242 @@ TEST_F(Nova2sSystemTest, DeactivatingMidMotionStopsTheArmAndSeesItAtRest)
   EXPECT_LT(fake.q_deg()[0], 5.0);
 }
 
+// The drag button on the arm (2026-12-31): seen on the real arm on 2026-12-29 as an error whose
+// Stop() ended the drag again.
+TEST_F(Nova2sSystemTest, YieldsToADragBegunAtTheArmWhileItIsHeldStill)
+{
+  ASSERT_EQ(init_commanding(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_EQ(run(600ms, ramp), return_type::OK) << hw->fault();  // moved, then held at 5
+  const auto servoj = fake.count("ServoJ");
+  ASSERT_GT(servoj, 0u);
+  fake.set_dragging(true);
+  fake.move_by_itself({8, 0, 0, 0, 0, 0}, 0.2);  // pushed by hand
+  ASSERT_EQ(run(400ms, ramp), return_type::OK) << hw->fault();
+  EXPECT_NEAR(state_of("joint1/position"), rad(8), 1e-3);  // and still read
+  fake.set_dragging(false);
+  ASSERT_EQ(run(200ms, ramp), return_type::OK) << hw->fault();
+  EXPECT_EQ(hw->on_deactivate(state), CallbackReturn::SUCCESS);
+  EXPECT_EQ(fake.count("ServoJ"), servoj);  // not driven back to 5
+  EXPECT_EQ(fake.count("Stop"), 0u);
+  // Activated again it holds where the arm is, and follows from there.
+  ASSERT_EQ(hw->on_activate(state), CallbackReturn::SUCCESS);
+  const double from = std::chrono::duration<double>(
+    std::chrono::steady_clock::now() - *first_run_).count();
+  auto on = [from](double t) {return 8.0 + std::min(2.0, 20.0 * std::max(0.0, t - from));};
+  ASSERT_EQ(run(500ms, on), return_type::OK) << hw->fault();
+  EXPECT_NEAR(fake.q_deg()[0], 10.0, 0.01);
+}
+
+// Held less than one written step away from what was sent: held, as decide_servo() has it.
+TEST_F(Nova2sSystemTest, YieldsToADragWhileHeldWithinTheRoundingOfWhatWasSent)
+{
+  ASSERT_EQ(init_commanding(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_EQ(run(600ms, ramp), return_type::OK) << hw->fault();
+  // The one step the rounding leaves below hold_epsilon_deg, or the servo sends it: either way
+  // the arm is held still and is yielded to.
+  auto held = [](double) {return 5.00014;};
+  ASSERT_EQ(run(300ms, held), return_type::OK) << hw->fault();
+  fake.set_dragging(true);
+  EXPECT_EQ(run(200ms, held), return_type::OK) << hw->fault();
+  EXPECT_EQ(fake.count("Stop"), 0u);
+}
+
+TEST_F(Nova2sSystemTest, YieldsToADragBeforeAnythingWasSent)
+{
+  ASSERT_EQ(init_commanding(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_EQ(run(100ms, nullptr), return_type::OK) << hw->fault();
+  fake.set_dragging(true);
+  ASSERT_EQ(run(300ms, nullptr), return_type::OK) << hw->fault();
+  EXPECT_EQ(hw->on_deactivate(state), CallbackReturn::SUCCESS);
+  EXPECT_EQ(fake.count("Stop"), 0u);
+  EXPECT_EQ(fake.robot_mode(), 6u);  // still in the person's hand
+}
+
+TEST_F(Nova2sSystemTest, ADragBegunMidMotionIsStillAnErrorAndIsStopped)
+{
+  ASSERT_EQ(init_commanding(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_EQ(run(120ms, ramp), return_type::OK) << hw->fault();
+  fake.set_dragging(true);
+  EXPECT_EQ(run(300ms, ramp), return_type::ERROR);
+  EXPECT_NE(hw->fault().find("BACKDRIVE"), std::string::npos) << hw->fault();
+  EXPECT_EQ(hw->on_error(state), CallbackReturn::SUCCESS);
+  EXPECT_EQ(fake.count("Stop"), 1u);
+}
+
+TEST_F(Nova2sSystemTest, AMotionCommandedAfterYieldingIsAnErrorAndIsNotSent)
+{
+  ASSERT_EQ(init_commanding(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_EQ(run(100ms, nullptr), return_type::OK) << hw->fault();
+  fake.set_dragging(true);
+  ASSERT_EQ(run(200ms, nullptr), return_type::OK) << hw->fault();
+  EXPECT_EQ(run(200ms, [](double) {return 2.0;}), return_type::ERROR);
+  EXPECT_NE(hw->fault().find("drag"), std::string::npos) << hw->fault();
+  EXPECT_EQ(fake.count("ServoJ"), 0u);
+}
+
+// CurrentCommandId names the last ServoJ from when it begins (Codex, 2026-12-31).
+TEST_F(Nova2sSystemTest, ADragBegunWhileTheLastServoJStillRunsIsAnErrorAndIsStopped)
+{
+  fake.knobs.servoj_runs_longer_ms = 600;
+  ASSERT_EQ(init_commanding(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  auto one_step = [](double) {return 1.0;};
+  ASSERT_EQ(run(250ms, one_step), return_type::OK) << hw->fault();
+  ASSERT_EQ(fake.count("ServoJ"), 1u);
+  ASSERT_TRUE(fake.running());
+  fake.set_dragging(true);
+  EXPECT_EQ(run(200ms, one_step), return_type::ERROR);
+  EXPECT_EQ(hw->on_error(state), CallbackReturn::SUCCESS);
+  EXPECT_EQ(fake.count("Stop"), 1u);
+}
+
+// Deactivated before the servo thread's next look at the drag read() already saw.
+TEST_F(Nova2sSystemTest, DeactivatingRightAfterADragBeganSendsNoStop)
+{
+  ASSERT_EQ(init_commanding(), CallbackReturn::SUCCESS);
+  std::atomic<bool> hold{false};
+  hw->set_before_look_for_test([&] {while (hold) {std::this_thread::sleep_for(1ms);}});
+  ASSERT_TRUE(activate());
+  ASSERT_EQ(run(600ms, ramp), return_type::OK) << hw->fault();
+  hold = true;  // the servo thread looks no more until it is told to end
+  std::this_thread::sleep_for(50ms);
+  fake.set_dragging(true);
+  ASSERT_EQ(run(30ms, ramp), return_type::OK) << hw->fault();
+  std::thread release([&] {std::this_thread::sleep_for(50ms); hold = false;});
+  EXPECT_EQ(hw->on_deactivate(state), CallbackReturn::SUCCESS);
+  release.join();
+  EXPECT_EQ(fake.count("Stop"), 0u);
+  EXPECT_EQ(fake.robot_mode(), 6u);
+}
+
+// Into drag and out again before the servo thread's next look: still yielded to, nothing is
+// sent until activated again (Codex, 2026-12-31).
+TEST_F(Nova2sSystemTest, AShortDragIsNotForgotten)
+{
+  ASSERT_EQ(init_commanding(), CallbackReturn::SUCCESS);
+  std::atomic<bool> hold{false};
+  hw->set_before_look_for_test([&] {while (hold) {std::this_thread::sleep_for(1ms);}});
+  ASSERT_TRUE(activate());
+  ASSERT_EQ(run(100ms, nullptr), return_type::OK) << hw->fault();
+  hold = true;
+  std::this_thread::sleep_for(45ms);
+  fake.set_dragging(true);
+  ASSERT_EQ(run(30ms, nullptr), return_type::OK) << hw->fault();
+  fake.set_dragging(false);
+  ASSERT_EQ(run(30ms, nullptr), return_type::OK) << hw->fault();
+  hold = false;
+  ASSERT_EQ(run(100ms, nullptr), return_type::OK) << hw->fault();
+  EXPECT_EQ(run(300ms, [](double) {return 1.0;}), return_type::ERROR);
+  EXPECT_EQ(fake.count("ServoJ"), 0u);
+}
+
+// A drag was seen, and then the arm was disabled: that is what is judged.
+TEST_F(Nova2sSystemTest, ADisableRightAfterADragWasSeenIsNotYieldedTo)
+{
+  ASSERT_EQ(init_commanding(), CallbackReturn::SUCCESS);
+  std::atomic<bool> hold{false};
+  hw->set_before_look_for_test([&] {while (hold) {std::this_thread::sleep_for(1ms);}});
+  ASSERT_TRUE(activate());
+  ASSERT_EQ(run(100ms, nullptr), return_type::OK) << hw->fault();
+  hold = true;
+  std::this_thread::sleep_for(45ms);
+  fake.set_dragging(true);
+  ASSERT_EQ(run(30ms, nullptr), return_type::OK) << hw->fault();
+  fake.set_enabled(false);
+  std::this_thread::sleep_for(20ms);
+  hold = false;
+  std::this_thread::sleep_for(20ms);  // the servo thread's look, with no read() between
+  EXPECT_NE(hw->fault().find("DISABLED"), std::string::npos) << hw->fault();
+}
+
+// The arm was seen at rest after the cancel's Stop(): a drag then needs no other one.
+TEST_F(Nova2sSystemTest, ADragBegunRightAfterACancelStoppedTheArmIsYieldedTo)
+{
+  fake.knobs.feedback_lag_ms = 80;  // as in ACancelHoldingFurtherBehind...: Stop() is sent
+  ASSERT_EQ(init_commanding(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_EQ(run(200ms, ramp), return_type::OK) << hw->fault();
+  const double held_deg = state_of("joint1/position") * 180.0 / kPi;
+  auto hold = [&](double) {return held_deg;};
+  for (int i = 0; i < 40 && fake.count("Stop") == 0; ++i) {
+    ASSERT_EQ(run(8ms, hold), return_type::OK) << hw->fault();
+  }
+  ASSERT_EQ(fake.count("Stop"), 1u);
+  while (hw->read(rclcpp::Time(0, 0, RCL_STEADY_TIME), rclcpp::Duration(0, 8000000)) ==
+    return_type::OK && fake.running()) {}
+  fake.set_dragging(true);
+  EXPECT_EQ(run(300ms, hold), return_type::OK) << hw->fault();
+  EXPECT_EQ(fake.count("Stop"), 1u);
+  EXPECT_EQ(fake.robot_mode(), 6u);
+}
+
+// One step handed over as the drag begins, and held: not taken for what was held before.
+TEST_F(Nova2sSystemTest, AStepCommandedAsTheDragBeginsIsAnError)
+{
+  ASSERT_EQ(init_commanding(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_EQ(run(100ms, nullptr), return_type::OK) << hw->fault();
+  fake.set_dragging(true);
+  ASSERT_EQ(run(17ms, nullptr), return_type::OK) << hw->fault();
+  EXPECT_EQ(run(200ms, [](double) {return 1.0;}), return_type::ERROR);
+  EXPECT_EQ(fake.count("ServoJ"), 0u);
+}
+
+TEST_F(Nova2sSystemTest, SomethingElseRunningAfterTheDragIsAnError)
+{
+  ASSERT_EQ(init_commanding(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  fake.set_dragging(true);
+  ASSERT_EQ(run(200ms, nullptr), return_type::OK) << hw->fault();
+  fake.set_dragging(false);
+  ASSERT_EQ(run(100ms, nullptr), return_type::OK) << hw->fault();
+  fake.move_by_itself({5, 0, 0, 0, 0, 0}, 0.5);  // a pendant jog: RUNNING
+  EXPECT_EQ(run(200ms, nullptr), return_type::ERROR);
+  EXPECT_NE(hw->fault().find("something else"), std::string::npos) << hw->fault();
+  EXPECT_EQ(fake.count("Stop"), 0u);
+}
+
+TEST_F(Nova2sSystemTest, AControllerManagerThatStopsWritingWhileYieldedIsAnError)
+{
+  ASSERT_EQ(init_commanding(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  fake.set_dragging(true);
+  ASSERT_EQ(run(200ms, nullptr), return_type::OK) << hw->fault();
+  std::this_thread::sleep_for(300ms);
+  EXPECT_NE(hw->fault().find("has not written"), std::string::npos) << hw->fault();
+  EXPECT_EQ(fake.count("Stop"), 0u);
+}
+
+TEST_F(Nova2sSystemTest, ADisableWhileYieldedIsStillAnError)
+{
+  ASSERT_EQ(init_commanding(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  fake.set_dragging(true);
+  ASSERT_EQ(run(200ms, nullptr), return_type::OK) << hw->fault();
+  fake.set_enabled(false);
+  EXPECT_EQ(run(200ms, nullptr), return_type::ERROR);
+  EXPECT_NE(hw->fault().find("DISABLED"), std::string::npos) << hw->fault();
+  EXPECT_EQ(fake.count("Stop"), 0u);
+}
+
+TEST_F(Nova2sSystemTest, AnAlarmWhileYieldedIsStillAnError)
+{
+  ASSERT_EQ(init_commanding(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_EQ(run(100ms, nullptr), return_type::OK) << hw->fault();
+  fake.set_dragging(true);
+  ASSERT_EQ(run(200ms, nullptr), return_type::OK) << hw->fault();
+  fake.raise_alarm();
+  EXPECT_EQ(run(200ms, nullptr), return_type::ERROR);
+  EXPECT_NE(hw->fault().find("alarm"), std::string::npos) << hw->fault();
+  EXPECT_EQ(fake.count("Stop"), 0u);
+}
+
 TEST_F(Nova2sSystemTest, ReadOnlyNeverOpensTheCommandPortAndOffersNothingToCommand)
 {
   fake.set_q_deg({1, 2, 3, 4, 5, 6});

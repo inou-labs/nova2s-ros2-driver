@@ -140,6 +140,10 @@ struct DashboardConfig
   int inputs = 0;
 };
 
+// "" when no ServoJ of the arm's can still be queued at the controller, as `sample` shows it;
+// else why not.
+std::string why_still_queued(const SharedLink::Servo & servo, const FeedbackSample & sample);
+
 // The at-rest rule (design 4 (g2)), the judgement alone: "" when a read may be lent the port
 // the arm servos on, judged on `sample` (a packet that came after the read was asked for);
 // else why not. `servo`, `faulted` and `stopping` are the SharedLink's, read with its mutex held.

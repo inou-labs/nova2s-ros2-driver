@@ -36,6 +36,7 @@ public:
     std::atomic<int> pause_feedback_ms{0};
     std::atomic<int> pauses{0};                 // how many pauses were made
     std::atomic<int> swallow_servoj_after{-1};  // answer this many ServoJ, then run but never answer
+    std::atomic<int> servoj_runs_longer_ms{0};  // each ServoJ runs this much longer than its t
     std::atomic<int> servoj_error_id{0};        // answer ServoJ with this ErrorID and do not run it
     std::atomic<int> stop_reply_delay_ms{0};
     std::atomic<int> stop_error_id{0};          // refuse Stop() with this ErrorID (the queue runs on)
@@ -86,6 +87,7 @@ public:
   void clear_alarm();                  // cleared at the pendant
   void move_by_itself(const std::array<double, 6> & target_deg, double t_s);  // a pendant jog
   void set_enabled(bool enabled);      // the pendant's enable switch (mode 5 / 4)
+  void set_dragging(bool dragging);    // the drag button on the arm (mode 6 / 5)
   void set_input(int terminal, bool on);
   // What GetErrorID() says while the alarm is raised: the controller's list (the six servos'
   // lists stay empty). Default {22}.
