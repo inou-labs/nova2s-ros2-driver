@@ -114,6 +114,12 @@ void FakeNova2s::set_enabled(bool enabled)
   enabled_next_ = enabled;
 }
 
+void FakeNova2s::set_dragging(bool dragging)
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  dragging_ = dragging;
+}
+
 void FakeNova2s::set_input(int terminal, bool on)
 {
   std::lock_guard<std::mutex> lock(mutex_);
@@ -375,7 +381,7 @@ std::string FakeNova2s::answer(const std::string & sentence, bool * reply)
       start = comma + 1;
     }
     std::uint64_t id = next_id_++;
-    queue_.push_back(Segment{id, target, t_s});
+    queue_.push_back(Segment{id, target, t_s + knobs.servoj_runs_longer_ms / 1000.0});
     const int swallow_after = knobs.swallow_servoj_after;
     if (swallow_after >= 0 && servoj_answered_ >= swallow_after) {
       *reply = false;  // it runs, and nobody is told

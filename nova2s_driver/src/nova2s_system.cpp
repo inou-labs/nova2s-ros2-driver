@@ -1,4 +1,5 @@
 #include "nova2s_driver/nova2s_system.hpp"
+#include "nova2s_driver/nova2s_dashboard.hpp"
 
 #include <chrono>
 #include <cmath>
@@ -99,7 +100,7 @@ bool Nova2sSystem::still_as_judged(std::uint64_t command_seq, std::uint64_t pack
   // was sent, as it may after any send: the next tick sees it.
   if (before_last_check_for_test_) {before_last_check_for_test_();}
   std::lock_guard<InheritingMutex> lock(mutex_);
-  if (faulted_ || !servo_running_) {return false;}
+  if (faulted_ || !servo_running_ || drag_seen_) {return false;}
   const auto sample = feedback_.latest();
   if (!sample || sample->seq != packet_seq) {return false;}
   if (!judge_feedback(*sample, true).empty()) {return false;}
@@ -402,6 +403,9 @@ CallbackReturn Nova2sSystem::on_activate(const rclcpp_lifecycle::State &)
   fault_handled_ = false;
   stop_wanted_ = false;
   sent_since_activation_ = false;
+  yielded_ = false;
+  drag_seen_ = false;
+  quiet_ = true;  // seen idle above, and nothing was sent
   servo_running_ = true;
   active_ = true;
   // Its priority first, and said from here: the servo thread writes no log before its first ServoJ.
@@ -481,7 +485,17 @@ return_type Nova2sSystem::read(const rclcpp::Time &, const rclcpp::Duration &)
     // An alarm or a collision has already stopped the arm, and the controller refuses
     // commands in it: nothing is sent. Anything else is stopped.
     const bool alarm = kind == ArmFaultKind::kAlarm || kind == ArmFaultKind::kCollision;
-    raise_fault(reason, !alarm, kind);
+    // A drag begun at the arm: the servo thread, which knows what is queued, yields to it or
+    // faults, within one servo period. Nothing is sent meanwhile (still_as_judged()).
+    if (in_drag(*sample, kind)) {
+      {
+        std::lock_guard<InheritingMutex> lock(mutex_);
+        drag_seen_ = true;
+      }
+      wake_.notify_all();  // looked at now, not at the next period: what moves is stopped sooner
+    } else {
+      raise_fault(reason, !alarm, kind);
+    }
   }
   if (faulted_) {
     forget_the_state();
@@ -504,7 +518,20 @@ return_type Nova2sSystem::write(const rclcpp::Time &, const rclcpp::Duration &)
   if (!active_ || config_.read_only) {return return_type::OK;}
   auto command = to_controller_deg(position_commands_rad_);
   const ReadingMatch reading = reading_matcher_.classify(position_commands_rad_);
-  std::lock_guard<InheritingMutex> lock(mutex_);
+  std::unique_lock<InheritingMutex> lock(mutex_);  // the yield is made in it too
+  if (yielded_) {
+    // Yielded to a drag: nothing is sent until the hardware is activated again. What the
+    // controller held then, and a reading (what it writes as it is deactivated), ask for
+    // nothing. Anything else is a motion that would silently not happen: an error.
+    if (reading != ReadingMatch::kNo) {yielded_command_deg_ = command;}
+    if (command != yielded_command_deg_) {
+      lock.unlock();
+      raise_fault(
+        "a motion was commanded after the arm was put into drag by hand; it is not sent",
+        false, ArmFaultKind::kMode);
+      return return_type::ERROR;
+    }
+  }
   // Counted when what the servo thread would judge changes: a step judged on an older count is
   // not sent (call_servoj; Codex, on #8, round 2).
   if (command != latest_command_deg_ || reading != latest_command_reading_ ||
@@ -555,6 +582,53 @@ std::array<double, 6> Nova2sSystem::to_controller_deg(const std::array<double, 6
     out[m.controller_axis] = rad_to_deg(urdf[i]);
   }
   return out;
+}
+
+bool Nova2sSystem::in_drag(const FeedbackSample & sample, ArmFaultKind kind)
+{
+  return kind == ArmFaultKind::kMode &&
+         sample.feedback.robot_mode == static_cast<std::uint64_t>(RobotMode::kBackdrive);
+}
+
+bool Nova2sSystem::yield_to_drag(const FeedbackSample & sample)
+{
+  std::string why;
+  {
+    std::lock_guard<InheritingMutex> lock(link_->mutex);
+    why = why_still_queued(link_->servo, sample);
+  }
+  // CurrentCommandId says a ServoJ was begun, not that it has ended (Codex, 2026-12-31): the arm
+  // must have been seen at rest before the drag. In the drag a hand moves it.
+  if (why.empty() && !quiet_) {why = "the arm was not seen at rest before it";}
+  if (why.empty()) {
+    std::lock_guard<InheritingMutex> lock(mutex_);
+    const auto & held = history_.parked ? history_.parked_command_deg : history_.last_sent_deg;
+    for (std::size_t i = 0; i < 6 && latest_command_reading_ == ReadingMatch::kNo; ++i) {
+      // As decide_servo() judges a command unchanged: on the angles as they are written.
+      if (std::fabs(as_sent_deg(latest_command_deg_[i]) - as_sent_deg(held[i])) >=
+        limits_.hold_epsilon_deg)
+      {
+        why = "a motion was being commanded";
+      }
+    }
+    if (bad_command_deg_) {why = "a command that cannot be followed was written";}
+    if (why.empty()) {
+      // What write() compares with, from its very next call.
+      yielded_command_deg_ = latest_command_deg_;
+      // Nothing of ours is queued or running, so nothing is owed a Stop() — which would end the
+      // drag under the person's hand (seen on the real arm, 2026-12-29).
+      sent_since_activation_ = false;
+      yielded_ = true;
+    }
+  }
+  if (!why.empty()) {
+    RCLCPP_ERROR(logger_, "Not yielding to the drag begun at the arm: %s", why.c_str());
+    return false;
+  }
+  RCLCPP_WARN(
+    logger_, "The arm was put into drag (BACKDRIVE) at the arm while it was held still: yielding. "
+    "No ServoJ and no Stop() is sent until this hardware is activated again");
+  return true;
 }
 
 std::string Nova2sSystem::judge_feedback(
@@ -640,6 +714,16 @@ void Nova2sSystem::end_servo_thread()
 void Nova2sSystem::stop_if_commanded(const std::string & because)
 {
   if (!sent_since_activation_ || fault_handled_) {return;}
+  // A drag read() saw and the servo thread, ended before its next look, did not judge.
+  if (!faulted_) {
+    auto sample = feedback_.latest();
+    ArmFaultKind kind = ArmFaultKind::kNone;
+    // An alarm, a collision or a lost feedback since then comes first (Codex, 2026-12-31).
+    const bool well = sample && judge_feedback(*sample, true, false, &kind).empty();
+    if (sample && ((well && drag_seen_) || in_drag(*sample, kind)) && yield_to_drag(*sample)) {
+      return;
+    }
+  }
   fault_handled_ = true;
   stop_and_watch(because);
 }
@@ -657,6 +741,7 @@ bool Nova2sSystem::stop_and_watch(const std::string & because)
     std::lock_guard<InheritingMutex> lock(link_->mutex);
     link_->servo.any_sent = false;
     link_->servo_stopping = false;
+    quiet_ = true;
   }
   return stopped;
 }
@@ -736,9 +821,12 @@ void Nova2sSystem::servo_loop()
       return std::chrono::duration<double>(Clock::now() - previous_send).count();
     };
   while (true) {
+    if (before_look_for_test_) {before_look_for_test_();}
     {
       std::unique_lock<InheritingMutex> lock(mutex_);
-      wake_.wait_until(lock, next, [this] {return faulted_.load() || !servo_running_.load();});
+      wake_.wait_until(lock, next, [this] {
+          return faulted_.load() || !servo_running_.load() || (drag_seen_ && !yielded_);
+        });
     }
     // A fault first: a stop that is owed is sent even when the thread is being ended.
     if (faulted_) {
@@ -751,6 +839,36 @@ void Nova2sSystem::servo_loop()
     if (!servo_running_) {return;}
     next += period;
     if (next < Clock::now()) {next = Clock::now() + period;}
+
+    if (yielded_) {
+      // Only watched: an alarm, a collision, a lost feedback, another mode or a controller
+      // manager that stopped writing is still an error. The drag itself is not, nor the arm back
+      // in ENABLE after it. RUNNING is: nothing of ours runs, so something else does.
+      auto seen = feedback_.latest();
+      ArmFaultKind kind = ArmFaultKind::kNone;
+      std::string reason = seen ? judge_feedback(*seen, true, false, &kind) : "";
+      if (!reason.empty() && in_drag(*seen, kind)) {reason.clear();}
+      if (reason.empty() && seen &&
+        seen->feedback.robot_mode == static_cast<std::uint64_t>(RobotMode::kRunning))
+      {
+        reason = "the controller runs something else after the drag begun at the arm";
+        kind = ArmFaultKind::kMode;
+      }
+      Clock::time_point written_at;
+      {
+        std::lock_guard<InheritingMutex> lock(mutex_);
+        written_at = latest_command_at_;
+      }
+      if (reason.empty() &&
+        Clock::now() - written_at > std::chrono::milliseconds(config_.stale_after_ms))
+      {
+        reason = "the controller manager has not written a command for more than " +
+          std::to_string(config_.stale_after_ms) + " ms (stale_after_ms)";
+        kind = ArmFaultKind::kOther;
+      }
+      if (!reason.empty()) {raise_fault(reason, false, kind);}
+      continue;
+    }
 
     std::array<double, 6> command;
     Clock::time_point command_at;
@@ -778,6 +896,7 @@ void Nova2sSystem::servo_loop()
         command = newest = *bad_command_deg_;
         reading = ReadingMatch::kNo;
         bad_command_deg_.reset();
+        quiet_ = false;  // asked for: a fault, not something to yield over
       } else if (reading == ReadingMatch::kNo && !history_.parked) {
         step = path_.next(since_s, limits);
       }
@@ -805,10 +924,21 @@ void Nova2sSystem::servo_loop()
     }
     ArmFaultKind kind = ArmFaultKind::kNone;
     std::string reason = judge_feedback(*sample, true, false, &kind);
+    const bool dragged = (reason.empty() && drag_seen_) || in_drag(*sample, kind);
+    if (reason.empty() && drag_seen_) {
+      reason = "the arm was put into drag at the arm while this driver was commanding it";
+      kind = ArmFaultKind::kMode;
+    }
     if (!reason.empty()) {
+      if (dragged && yield_to_drag(*sample)) {continue;}
       const bool alarm = kind == ArmFaultKind::kAlarm || kind == ArmFaultKind::kCollision;
       raise_fault(reason, !alarm, kind);
       continue;
+    }
+    {
+      std::lock_guard<InheritingMutex> lock(link_->mutex);
+      quiet_ = at_rest(sample->feedback, config_.at_rest_below_deg_s) &&
+        why_still_queued(link_->servo, *sample).empty();
     }
     if (step && step->behind_s > CommandPath::kMostBehindPeriods * limits.period_s) {
       raise_fault(
@@ -877,11 +1007,14 @@ void Nova2sSystem::servo_loop()
       command, decision.t_s, config_.servo_aheadtime, config_.servo_gain);
     const auto previous = previous_send;
     previous_send = Clock::now();
+    const bool was_quiet = quiet_;
+    quiet_ = false;
     auto sent = call_servoj(sentence, command_seq, sample->seq);
     if (!sent) {
       // Not sent: judged again at once, from the newest command and packet (a fault or a stop
       // asked for meanwhile is handled at the top of the loop).
       previous_send = previous;
+      quiet_ = was_quiet;
       next = Clock::now();
       continue;
     }

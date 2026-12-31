@@ -69,6 +69,8 @@ public:
   {
     before_last_check_for_test_ = std::move(f);
   }
+  // For the tests: run on the servo thread before it waits for each of its looks.
+  void set_before_look_for_test(std::function<void()> f) {before_look_for_test_ = std::move(f);}
   // For the tests: a fault as read() or the servo thread raises one.
   void raise_fault_for_test(const std::string & why, ArmFaultKind kind = ArmFaultKind::kOther)
   {
@@ -104,6 +106,16 @@ private:
   std::string judge_feedback(
     const FeedbackSample & sample, bool commanding, bool strict_age = false,
     ArmFaultKind * kind = nullptr) const;
+  // Whether what judge_feedback() said (`kind`) is a drag (BACKDRIVE), as the drag button on the
+  // arm or the pendant begins one.
+  static bool in_drag(const FeedbackSample & sample, ArmFaultKind kind);
+  // Servo thread only. A drag begun at the arm while it was held still is yielded to (true):
+  // from then until the next activation nothing is sent, Stop() included, so the arm can be
+  // moved by hand and the hardware deactivated without an error (2026-12-31, the user: the
+  // button on the arm and the screen are to agree). False, and nothing changed, when a ServoJ of
+  // ours may still be queued or running, or a motion was being commanded: then it is an error and
+  // the arm is stopped, as before.
+  bool yield_to_drag(const FeedbackSample & sample);
   // One call on the shared command port, holding its mutex for the call only.
   DashboardLink::Result call(const std::string & command, int timeout_ms);
   // A ServoJ, recorded for the dashboard's at-rest rule in the same hold of the mutex
@@ -142,6 +154,14 @@ private:
   std::atomic<bool> sent_since_activation_{false};  // a ServoJ went out (answered or not)
   std::atomic<bool> stop_wanted_{false};            // the fault asks for Stop()
   std::atomic<bool> fault_handled_{false};          // the stop owed has been dealt with
+  std::atomic<bool> yielded_{false};                // see yield_to_drag()
+  // read() saw a drag: no ServoJ until the servo thread has yielded to it or faulted, even if the
+  // arm is back in ENABLE before it looks (Codex, 2026-12-31). Set with mutex_ held.
+  std::atomic<bool> drag_seen_{false};
+  std::array<double, 6> yielded_command_deg_{};  // set before yielded_; then write() only
+  // The servo thread's (and, once it has ended, stop_if_commanded()'s): the last packet judged
+  // before a drag showed the arm at rest with nothing of ours queued, and nothing was sent since.
+  bool quiet_{true};
   // A Stop() that was refused, or after which the arm was not seen at rest. Latched: the
   // hardware is not activated again until it is configured again (Codex, on #3).
   std::atomic<bool> stop_unconfirmed_{false};
@@ -163,6 +183,7 @@ private:
   std::uint64_t command_seq_ = 0;  // counts changes of what write() hands over
   std::function<void()> before_servoj_for_test_;  // set before activation only
   std::function<void()> after_skip_for_test_;     // set before activation only
+  std::function<void()> before_look_for_test_;        // set before activation only
   std::function<void()> before_last_check_for_test_;  // set before activation only
   std::string fault_;
   ServoHistory history_;  // servo thread only, once it runs
