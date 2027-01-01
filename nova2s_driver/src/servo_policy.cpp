@@ -26,9 +26,14 @@ double servo_t_s(double since_previous_s, const ServoLimits & limits)
   return std::ceil(t * 1000.0 - 1e-9) / 1000.0;
 }
 
+double back_step_deg_s(const ServoLimits & limits)
+{
+  return std::fmin(limits.back_step_deg_s, limits.largest_step_deg_s);
+}
+
 double here_within_deg(const ServoLimits & limits)
 {
-  return 2.0 * limits.period_s * limits.max_joint_velocity_deg_s;
+  return 2.0 * limits.period_s * back_step_deg_s(limits);
 }
 
 ServoDecision decide_servo(
@@ -109,7 +114,7 @@ ServoDecision decide_servo(
   // The controller holds where the arm was read (a cancel or an abort) while the arm still
   // moves or ServoJ are still queued. Whatever is queued, Stop() is what was meant, however
   // small the way back and even when the hold is the last point sent: the step check below
-  // catches only a long way back, and with a high max_joint_velocity_deg_s it would let a slow
+  // catches only a long way back, and with a high largest_step_deg_s it would let a slow
   // cancel drive the arm on and then back (Codex, on #6). An arm at rest with nothing queued
   // is not stopped (a trajectory may start with a pause at the state), and nothing is sent to
   // it either: the queue may have run out past the hold before this tick looked, and a step
@@ -169,28 +174,43 @@ ServoDecision decide_servo(
   // REFUSED, NOT CLAMPED. A clamped step makes the arm quietly fall behind the trajectory
   // the controller believes it is following.
   const double t_s = servo_t_s(std::fmax(since_previous_s, spans_s), limits);
-  const double allowed_deg = limits.max_joint_velocity_deg_s * t_s;
-  if (largest_step_deg > limits.max_joint_velocity_deg_s * servo_t_s(since_previous_s, limits)) {
-    // Except a step BACK TO WHERE THE ARM IS. joint_trajectory_controller holds at the
-    // measured state when a goal is cancelled (and starts a preempting goal there), which is
-    // behind what was queued. Sending it would reverse the arm at up to the queue's lead per
-    // period; Stop() is what was meant.
-    const double from_arm = largest_difference(command_deg, measured_deg);
-    if (from_arm <= here_within_deg(limits) &&
-      from_arm < largest_difference(command_deg, history.last_sent_deg))
-    {
+  const double allowed_deg = limits.largest_step_deg_s * t_s;
+  const double from_arm = largest_difference(command_deg, measured_deg);
+  // Joint by joint: another joint going on must not hide one going back (Codex, 2027-01-02). The arm
+  // caught up with what was sent (within start_drift_deg) has nothing to go back over.
+  const double longest_back_deg = back_step_deg_s(limits) * servo_t_s(since_previous_s, limits);
+  bool goes_back = false;
+  for (std::size_t i = 0; i < 6; ++i) {
+    const double step = command_deg[i] - history.last_sent_deg[i];
+    const double to_arm = measured_deg[i] - history.last_sent_deg[i];
+    goes_back = goes_back || (std::fabs(step) > longest_back_deg && step * to_arm > 0.0 &&
+      std::fabs(to_arm) > limits.start_drift_deg);
+  }
+  if (goes_back) {
+    // A step BACK TO WHERE THE ARM IS. joint_trajectory_controller holds at the measured state
+    // when a goal is cancelled (and starts a preempting goal there), which is behind what was
+    // queued. Sending it would reverse the arm at up to the queue's lead per period; Stop() is
+    // what was meant.
+    if (from_arm <= here_within_deg(limits)) {
       return {ServoAction::kStopHere, "the controller asked to hold where the arm is"};
     }
-    if (largest_step_deg > allowed_deg) {
-      char why[256];
+    if (largest_step_deg <= allowed_deg) {
+      char why[200];
       std::snprintf(
-        why, sizeof(why),
-        "J%zu would move %.4f deg in one %.0f ms ServoJ, more than %.4f deg "
-        "(max_joint_velocity_deg_s %.3f x t)",
-        largest_axis + 1, largest_step_deg, t_s * 1000.0, allowed_deg,
-        limits.max_joint_velocity_deg_s);
+        why, sizeof(why), "J%zu would jump back %.4f deg, past where the arm is (%.4f deg from it)",
+        largest_axis + 1, largest_step_deg, from_arm);
       return {ServoAction::kFault, why};
     }
+  }
+  if (largest_step_deg > allowed_deg) {
+    char why[256];
+    std::snprintf(
+      why, sizeof(why),
+      "J%zu would move %.4f deg in one %.0f ms ServoJ, more than %.4f deg "
+      "(%.3f deg/s x t)",
+      largest_axis + 1, largest_step_deg, t_s * 1000.0, allowed_deg,
+      limits.largest_step_deg_s);
+    return {ServoAction::kFault, why};
   }
 
   if (history.any_sent) {

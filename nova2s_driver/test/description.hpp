@@ -24,7 +24,6 @@ inline ParamMap commanding_params(int dashboard_port, int feedback_port)
     {"servo_aheadtime", "50"},
     {"servo_gain", "500"},
     {"max_queued_servo", "2"},
-    {"max_joint_velocity_deg_s", "30"},
     {"at_rest_below_deg_s", "0.5"},
     {"reply_timeout_ms", "40"},
     {"stale_after_ms", "50"},
@@ -44,12 +43,13 @@ inline hardware_interface::HardwareInfo description(
   // Jazzy's parser reads the URDF's own links and joints too (it refuses a description without them),
   // so the tests carry a bare chain. Its limits are wider than the ros2_control params' travel,
   // which is what the driver judges by.
+  // Its velocity limit is 20 deg/s, so the longest step is 30 deg/s x t.
   for (int i = 0; i < 6; ++i) {
     const std::string n = std::to_string(i + 1);
     const std::string parent = i == 0 ? "base_link" : "link" + std::to_string(i);
     urdf += "<link name=\"link" + n + "\"/><joint name=\"joint" + n + "\" type=\"revolute\">"
       "<parent link=\"" + parent + "\"/><child link=\"link" + n + "\"/><axis xyz=\"0 0 1\"/>"
-      "<limit lower=\"-6.28\" upper=\"6.28\" effort=\"1\" velocity=\"1\"/></joint>";
+      "<limit lower=\"-6.28\" upper=\"6.28\" effort=\"1\" velocity=\"0.3490658503988659\"/></joint>";
   }
   urdf +=
     "<ros2_control name=\"nova2s\" type=\"system\"><hardware>"

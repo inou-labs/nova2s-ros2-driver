@@ -55,15 +55,15 @@ hardware:
   servo_aheadtime: 50
   servo_gain: 500
   # At most this many ServoJ sent and not yet started. If ROS or this driver dies, the arm
-  # runs on for at most (max_queued_servo + 1) x 2 x servo_period_ms: here 240 ms.
+  # runs on for at most (max_queued_servo + 1) x 2 x servo_period_ms: here 240 ms, at the
+  # speed the trajectory keeps (4.8 deg at 20 deg/s, 32.4 deg at the URDF's 135 deg/s; the driver
+  # by itself allows steps of 1.5 x that limit, 48.6 deg).
   max_queued_servo: 2
-  # A command step longer than this x t is REFUSED (the arm is stopped), never clamped. Set it
-  # with margin above the fastest trajectory (about 1.5x): the controller manager's own
-  # jitter lengthens a step too. 68 is about 1.5x the supervisor's 45 deg/s ceiling
-  # (inou-robot-studio-ros2 config/nova2s.yaml, the old Robot Studio real cell's limit).
-  # Also the ceiling on how far the queue can carry the arm after a death:
-  # (2 + 1) x 0.080 s x 68 deg/s = 16.3 deg (7.2 deg at 30 deg/s).
-  max_joint_velocity_deg_s: 68
+  # There is no speed to set here (2027-01-02). How fast the arm is used is the cell's setting
+  # (Robot Studio's page), and the supervisor refuses what the URDF's velocity limit does not
+  # allow. What stays in the driver is the watch for a command that JUMPS: a step longer than
+  # 1.5 x the URDF's limit x t is refused (the arm is stopped), never clamped. A
+  # max_joint_velocity_deg_s left in an old file is ignored with a warning.
   # Below this joint speed, with RunningStatus 0 in two packets in a row, the arm is seen
   # at rest after Stop(). Measure it on the stationary arm (bench step 2).
   at_rest_below_deg_s: 0.5
