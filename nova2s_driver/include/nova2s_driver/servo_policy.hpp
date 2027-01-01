@@ -16,7 +16,7 @@ namespace nova2s_driver
 struct ServoLimits
 {
   double period_s = 0.0;                 // one ServoJ every period (T)
-  double max_joint_velocity_deg_s = 0.0; // a step longer than this x t is refused
+  double largest_step_deg_s = 0.0; // a step longer than this x t is refused
   std::uint64_t max_queued = 0;          // ServoJ sent but not yet started, at most
   double hold_epsilon_deg = 1e-4;        // a command closer than this to the last one is "held"
   // Before the first ServoJ (after activation or a resume) the arm must still be within this

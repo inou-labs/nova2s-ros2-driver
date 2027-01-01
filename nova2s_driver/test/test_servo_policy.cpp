@@ -80,7 +80,7 @@ TEST(ServoPolicy, JudgesWhatIsWrittenNotWhatWasAsked)
   // t is written in whole ms and rounded UP: 8.49 ms is written 0.009, never 0.008.
   ServoLimits fast = kLimits;
   fast.period_s = 0.008;
-  fast.max_joint_velocity_deg_s = 180.0;
+  fast.largest_step_deg_s = 180.0;
   EXPECT_DOUBLE_EQ(servo_t_s(0.00849, fast), 0.009);
   EXPECT_DOUBLE_EQ(servo_t_s(0.008, fast), 0.008);
   ServoHistory h;
@@ -186,7 +186,7 @@ TEST(ServoPolicy, StopsHereWhenTheControllerHoldsAtAReadingHoweverSmallTheWayBac
   // The cancel above with the template's 68 deg/s: 1.4 deg back is within 2.72 deg per ServoJ,
   // so the step check alone would send it and drive the arm on and then back (Codex, on #6).
   ServoLimits fast = kLimits;
-  fast.max_joint_velocity_deg_s = 68.0;
+  fast.largest_step_deg_s = 68.0;
   ServoHistory h;
   h.any_sent = true;
   h.first_sent_id = 100;

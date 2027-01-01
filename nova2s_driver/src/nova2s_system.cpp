@@ -152,6 +152,12 @@ CallbackReturn Nova2sSystem::on_init(const hardware_interface::HardwareInfo & in
     return CallbackReturn::ERROR;
   }
   config_ = *parsed;
+  if (config_.old_velocity_setting) {
+    RCLCPP_WARN(
+      logger_, "max_joint_velocity_deg_s is no longer a setting and is ignored: the longest step "
+      "follows the URDF's velocity limit (%.1f deg/s here). Remove it from the hardware file",
+      config_.largest_step_deg_s);
+  }
   arm_fault_ = arm_fault_for(config_.robot_ip, config_.dashboard_port);
   const double nan = std::numeric_limits<double>::quiet_NaN();
   position_states_rad_.fill(nan);
@@ -378,7 +384,7 @@ CallbackReturn Nova2sSystem::on_activate(const rclcpp_lifecycle::State &)
 
   limits_ = ServoLimits{};
   limits_.period_s = config_.servo_period_ms / 1000.0;
-  limits_.max_joint_velocity_deg_s = config_.max_joint_velocity_deg_s;
+  limits_.largest_step_deg_s = config_.largest_step_deg_s;
   limits_.max_queued = config_.max_queued_servo;
   for (const auto & m : config_.joints) {
     limits_.min_deg[m.controller_axis] = m.min_deg;
@@ -419,7 +425,7 @@ CallbackReturn Nova2sSystem::on_activate(const rclcpp_lifecycle::State &)
   RCLCPP_INFO(
     logger_, "Active: ServoJ every %d ms, at most %llu queued, steps up to %.3f deg/s",
     config_.servo_period_ms, static_cast<unsigned long long>(config_.max_queued_servo),
-    config_.max_joint_velocity_deg_s);
+    config_.largest_step_deg_s);
   return CallbackReturn::SUCCESS;
 }
 

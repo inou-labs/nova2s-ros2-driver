@@ -128,16 +128,36 @@ struct Reader
   }
 };
 
-// Why the URDF does not turn this joint the way the controller counts it, or empty. The driver
-// hands angles across unchanged, so a URDF with Dobot's own axes (0 0 -1) would have every
-// planner compute the motion of a mirrored arm, and nothing later could notice.
-std::string axis_problem(const tinyxml2::XMLDocument & urdf, const std::string & name)
+const tinyxml2::XMLElement * urdf_joint(
+  const tinyxml2::XMLDocument & urdf, const std::string & name)
 {
   const auto * robot = urdf.RootElement();
   const auto * joint = robot ? robot->FirstChildElement("joint") : nullptr;
   while (joint && !joint->Attribute("name", name.c_str())) {
     joint = joint->NextSiblingElement("joint");
   }
+  return joint;
+}
+
+// The URDF's velocity limit of this joint, in deg/s, or nothing when it does not say a usable
+// one (Dobot's own file says 0; more than a turn a second is degrees written as radians).
+std::optional<double> velocity_limit_deg_s(
+  const tinyxml2::XMLDocument & urdf, const std::string & name)
+{
+  const auto * joint = urdf_joint(urdf, name);
+  const auto * limit = joint ? joint->FirstChildElement("limit") : nullptr;
+  const char * velocity = limit ? limit->Attribute("velocity") : nullptr;
+  const auto rad_s = velocity ? parse_number(velocity) : std::nullopt;
+  if (!rad_s || *rad_s <= 0.0 || *rad_s > 2.0 * M_PI) {return std::nullopt;}
+  return *rad_s * 180.0 / M_PI;
+}
+
+// Why the URDF does not turn this joint the way the controller counts it, or empty. The driver
+// hands angles across unchanged, so a URDF with Dobot's own axes (0 0 -1) would have every
+// planner compute the motion of a mirrored arm, and nothing later could notice.
+std::string axis_problem(const tinyxml2::XMLDocument & urdf, const std::string & name)
+{
+  const auto * joint = urdf_joint(urdf, name);
   if (!joint) {return "is not a joint of the URDF";}
   if (!joint->Attribute("type", "revolute")) {return "is not a revolute joint in the URDF";}
   const auto * axis = joint->FirstChildElement("axis");
@@ -189,9 +209,10 @@ std::optional<DriverConfig> parse_config(
     if (auto v = hw.integer("max_queued_servo", 1, 10)) {
       c.max_queued_servo = static_cast<std::uint64_t>(*v);
     }
-    if (auto v = hw.number("max_joint_velocity_deg_s", 0.1, 180.0)) {
-      c.max_joint_velocity_deg_s = *v;
-    }
+    // Not a setting since 2027-01-02: the URDF's velocity limit decides (below). A file from
+    // before may still say it, and the xacro writes it empty when the file does not.
+    const auto old_limit = hw.params.find("max_joint_velocity_deg_s");
+    c.old_velocity_setting = old_limit != hw.params.end() && !old_limit->second.empty();
     if (auto v = hw.number("at_rest_below_deg_s", 0.001, 10.0)) {c.at_rest_below_deg_s = *v;}
     if (auto v = hw.integer("reply_timeout_ms", 1, 1000)) {c.reply_timeout_ms = *v;}
     if (auto v = hw.integer("stop_timeout_ms", 100, 10000)) {c.stop_timeout_ms = *v;}
@@ -232,6 +253,14 @@ std::optional<DriverConfig> parse_config(
       if (!(*low < *high)) {return refuse(j.where + "min_deg must be below max_deg");}
       c.joints[i].min_deg = *low;
       c.joints[i].max_deg = *high;
+      const auto limit = velocity_limit_deg_s(urdf, joint.name);
+      if (!limit) {
+        return refuse(
+          j.where + "has no usable velocity limit in the URDF (<limit velocity>, rad/s, above 0 "
+          "and at most 6.28): how long a step may be is taken from it");
+      }
+      // The fastest joint's. Each joint's own limit is the supervisor's to hold.
+      c.largest_step_deg_s = std::fmax(c.largest_step_deg_s, kStepMargin * *limit);
     }
 
     if (c.read_only) {

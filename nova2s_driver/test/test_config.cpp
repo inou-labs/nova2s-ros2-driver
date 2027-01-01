@@ -71,7 +71,7 @@ TEST(Config, HasNoDefaultForWhatTheVendorDoesNotPublish)
 {
   for (const char * key :
     {"robot_ip", "read_only", "servo_period_ms", "servo_aheadtime", "servo_gain",
-      "max_queued_servo", "max_joint_velocity_deg_s", "at_rest_below_deg_s",
+      "max_queued_servo", "at_rest_below_deg_s",
       "reply_timeout_ms", "stale_after_ms", "stop_timeout_ms", "connect_timeout_ms"})
   {
     auto params = commanding_params(1, 2);
@@ -80,6 +80,55 @@ TEST(Config, HasNoDefaultForWhatTheVendorDoesNotPublish)
     EXPECT_FALSE(parse_config(description(params), &why)) << key;
     EXPECT_NE(why.find(key), std::string::npos) << why;
   }
+}
+
+TEST(Config, TheLongestStepComesFromTheUrdf)
+{
+  std::string why;
+  auto c = parse_config(description(commanding_params(1, 2)), &why);
+  ASSERT_TRUE(c) << why;
+  EXPECT_NEAR(c->largest_step_deg_s, 30.0, 1e-9);
+  EXPECT_FALSE(c->old_velocity_setting);
+
+  // The fastest joint's, and a file from before changes nothing but is noticed.
+  const std::string slow = "velocity=\"0.3490658503988659\"";
+  auto params = commanding_params(1, 2);
+  params["max_joint_velocity_deg_s"] = "68";
+  auto info = description(params);
+  info.original_xml.replace(
+    info.original_xml.rfind(slow), slow.size(), "velocity=\"2.356194490192345\"");
+  c = parse_config(info, &why);
+  ASSERT_TRUE(c) << why;
+  EXPECT_NEAR(c->largest_step_deg_s, 1.5 * 135.0, 1e-9);
+  EXPECT_TRUE(c->old_velocity_setting);
+
+  // As the xacro writes it when the file does not say it.
+  params["max_joint_velocity_deg_s"] = "";
+  c = parse_config(description(params), &why);
+  ASSERT_TRUE(c) << why;
+  EXPECT_FALSE(c->old_velocity_setting);
+}
+
+TEST(Config, CommandingNeedsTheUrdfsVelocityLimit)
+{
+  const std::string said = "velocity=\"0.3490658503988659\"";
+  for (const char * bad : {"velocity=\"0\"", "velocity=\"-1\"", "velocity=\"135\"", "velocity=\"nan\"", "velocity=\"inf\"",
+      "velocity=\"fast\"", ""})
+  {
+    auto info = description(commanding_params(1, 2));
+    info.original_xml.replace(info.original_xml.rfind(said), said.size(), bad);
+    std::string why;
+    EXPECT_FALSE(parse_config(info, &why)) << bad;
+    EXPECT_NE(why.find("joint6"), std::string::npos) << why;
+    EXPECT_NE(why.find("usable velocity limit"), std::string::npos) << why;
+  }
+  // Read only commands nothing, so it needs none.
+  auto params = commanding_params(1, 2);
+  params["read_only"] = "true";
+  auto info = description(params, {1, 2, 3, 4, 5, 6}, true, false);
+  info.original_xml.replace(info.original_xml.rfind(said), said.size(), "velocity=\"0\"");
+  std::string why;
+  EXPECT_TRUE(parse_config(info, &why)) << why;
 }
 
 TEST(Config, CommandingNeedsEachJointsTravel)

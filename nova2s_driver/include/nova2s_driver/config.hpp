@@ -24,6 +24,9 @@ namespace nova2s_driver
 constexpr int kDefaultIdleStaleMs = 500;
 constexpr int kMaxIdleStaleMs = 5000;
 
+// The controller manager's own jitter lengthens a step beyond what the trajectory asks.
+constexpr double kStepMargin = 1.5;
+
 struct JointMap
 {
   std::size_t controller_axis = 0;  // 0-based index into the controller's J1..J6
@@ -47,7 +50,11 @@ struct DriverConfig
   double servo_aheadtime = 0.0;     // ServoJ aheadtime, [20, 100]
   double servo_gain = 0.0;          // ServoJ gain, [200, 1000]
   std::uint64_t max_queued_servo = 0;
-  double max_joint_velocity_deg_s = 0.0;
+  // A command step longer than this x t stops the arm: a jump, not a speed limit. NOT A
+  // SETTING: kStepMargin x the URDF's velocity limit (the user's call, 2027-01-02: how fast the
+  // arm is used is the cell's to say, and the supervisor refuses what the URDF does not allow).
+  double largest_step_deg_s = 0.0;
+  bool old_velocity_setting = false;  // max_joint_velocity_deg_s is still in the description
   double at_rest_below_deg_s = 0.0;
   int reply_timeout_ms = 0;         // a ServoJ reply later than this stops the arm
   // A feedback packet older than this is not believed while commanding (active and not

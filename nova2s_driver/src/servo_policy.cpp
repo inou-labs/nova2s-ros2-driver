@@ -28,7 +28,7 @@ double servo_t_s(double since_previous_s, const ServoLimits & limits)
 
 double here_within_deg(const ServoLimits & limits)
 {
-  return 2.0 * limits.period_s * limits.max_joint_velocity_deg_s;
+  return 2.0 * limits.period_s * limits.largest_step_deg_s;
 }
 
 ServoDecision decide_servo(
@@ -109,7 +109,7 @@ ServoDecision decide_servo(
   // The controller holds where the arm was read (a cancel or an abort) while the arm still
   // moves or ServoJ are still queued. Whatever is queued, Stop() is what was meant, however
   // small the way back and even when the hold is the last point sent: the step check below
-  // catches only a long way back, and with a high max_joint_velocity_deg_s it would let a slow
+  // catches only a long way back, and with a high largest_step_deg_s it would let a slow
   // cancel drive the arm on and then back (Codex, on #6). An arm at rest with nothing queued
   // is not stopped (a trajectory may start with a pause at the state), and nothing is sent to
   // it either: the queue may have run out past the hold before this tick looked, and a step
@@ -169,8 +169,8 @@ ServoDecision decide_servo(
   // REFUSED, NOT CLAMPED. A clamped step makes the arm quietly fall behind the trajectory
   // the controller believes it is following.
   const double t_s = servo_t_s(std::fmax(since_previous_s, spans_s), limits);
-  const double allowed_deg = limits.max_joint_velocity_deg_s * t_s;
-  if (largest_step_deg > limits.max_joint_velocity_deg_s * servo_t_s(since_previous_s, limits)) {
+  const double allowed_deg = limits.largest_step_deg_s * t_s;
+  if (largest_step_deg > limits.largest_step_deg_s * servo_t_s(since_previous_s, limits)) {
     // Except a step BACK TO WHERE THE ARM IS. joint_trajectory_controller holds at the
     // measured state when a goal is cancelled (and starts a preempting goal there), which is
     // behind what was queued. Sending it would reverse the arm at up to the queue's lead per
@@ -186,9 +186,9 @@ ServoDecision decide_servo(
       std::snprintf(
         why, sizeof(why),
         "J%zu would move %.4f deg in one %.0f ms ServoJ, more than %.4f deg "
-        "(max_joint_velocity_deg_s %.3f x t)",
+        "(%.3f deg/s x t)",
         largest_axis + 1, largest_step_deg, t_s * 1000.0, allowed_deg,
-        limits.max_joint_velocity_deg_s);
+        limits.largest_step_deg_s);
       return {ServoAction::kFault, why};
     }
   }
