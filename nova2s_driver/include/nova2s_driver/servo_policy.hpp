@@ -16,7 +16,7 @@ namespace nova2s_driver
 struct ServoLimits
 {
   double period_s = 0.0;                 // one ServoJ every period (T)
-  double largest_step_deg_s = 0.0; // a step longer than this x t is refused
+  double largest_step_deg_s = 0.0;       // a step longer than this x t is refused
   std::uint64_t max_queued = 0;          // ServoJ sent but not yet started, at most
   double hold_epsilon_deg = 1e-4;        // a command closer than this to the last one is "held"
   // Before the first ServoJ (after activation or a resume) the arm must still be within this
@@ -26,6 +26,11 @@ struct ServoLimits
   // fault, however slowly it was approached.
   std::array<double, 6> min_deg{-720, -720, -720, -720, -720, -720};
   std::array<double, 6> max_deg{720, 720, 720, 720, 720, 720};
+  // A step BACK past this x t, towards the arm or past it, is a cancel or a jump, never motion: a
+  // trajectory turns round through a stop, so its first steps back are short. Not a speed limit,
+  // and apart from largest_step_deg_s: with the URDF's 135 deg/s a cancel would pass for a step
+  // (Codex, 2027-01-02). The largest step until then, which the real arm was stopped with.
+  double back_step_deg_s = 68.0;
 };
 
 enum class ServoAction
@@ -98,7 +103,7 @@ struct ServoHistory
 
 // A command within this of the measured arm, and nearer to it than to what was last sent,
 // is "where the arm is": the controller sampled the state at most a period before the servo
-// thread looks, and the feedback is up to 8 ms old. Two periods' travel.
+// thread looks, and the feedback is up to 8 ms old. Two periods' travel at back_step_deg_s.
 double here_within_deg(const ServoLimits & limits);
 
 // `command_deg` and `measured_deg` in controller axis order. `current_command_id` is

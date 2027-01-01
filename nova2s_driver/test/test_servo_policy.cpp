@@ -181,6 +181,38 @@ TEST(ServoPolicy, StopsHereWhenTheCommandGoesBackToWhereTheArmIs)
   EXPECT_NE(d.why.find("would move"), std::string::npos) << d.why;
 }
 
+TEST(ServoPolicy, AStepBackIsJudgedApartFromTheLargestStep)
+{
+  // The URDF's 135 deg/s x 1.5: 8.1 deg per ServoJ. A cancel whose hold was not seen as a reading
+  // must not pass for a step (Codex, 2027-01-02).
+  ServoLimits urdf = kLimits;
+  urdf.largest_step_deg_s = 202.5;
+  ServoHistory h;
+  h.any_sent = true;
+  h.last_sent_deg = {5, 0, 0, 0, 0, 0};
+  const auto at = [&](double command, double arm) {
+      return decide_servo({command, 0, 0, 0, 0, 0}, {arm, 0, 0, 0, 0, 0}, h, 0, 0.04, urdf).action;
+    };
+  EXPECT_EQ(at(1.0, 2.0), ServoAction::kStopHere);
+  // As long a step forward is motion, and so is one on the way back with the arm still behind.
+  EXPECT_EQ(at(9.0, 1.0), ServoAction::kSend);
+  EXPECT_EQ(at(1.0, 9.0), ServoAction::kSend);
+  // A short way back (a trajectory turning round) is motion.
+  EXPECT_EQ(at(4.0, 2.0), ServoAction::kSend);
+  // The arm has caught up with what was sent (the queue ran out): a long step on is motion.
+  EXPECT_EQ(at(9.0, 5.05), ServoAction::kSend);
+  // One joint going on does not hide another going back.
+  ServoHistory two = h;
+  two.last_sent_deg = {5, 0, 0, 0, 0, 0};
+  EXPECT_NE(
+    decide_servo({1, 4.5, 0, 0, 0, 0}, {0, -4, 0, 0, 0, 0}, two, 0, 0.04, urdf).action,
+    ServoAction::kSend);
+  // Back past the arm and far from it: a jump, whether or not it is under 8.1 deg.
+  EXPECT_EQ(at(-2.0, 3.7), ServoAction::kFault);
+  h.last_sent_deg = {30, 0, 0, 0, 0, 0};
+  EXPECT_EQ(at(10.0, 20.0), ServoAction::kFault);
+}
+
 TEST(ServoPolicy, StopsHereWhenTheControllerHoldsAtAReadingHoweverSmallTheWayBack)
 {
   // The cancel above with the template's 68 deg/s: 1.4 deg back is within 2.72 deg per ServoJ,

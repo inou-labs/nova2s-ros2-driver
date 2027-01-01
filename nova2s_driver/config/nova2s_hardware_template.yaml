@@ -56,7 +56,8 @@ hardware:
   servo_gain: 500
   # At most this many ServoJ sent and not yet started. If ROS or this driver dies, the arm
   # runs on for at most (max_queued_servo + 1) x 2 x servo_period_ms: here 240 ms, at the
-  # speed it was going (at most 4.8 deg at 20 deg/s, 32.4 deg at the URDF's 135 deg/s).
+  # speed the trajectory keeps (4.8 deg at 20 deg/s, 32.4 deg at the URDF's 135 deg/s; the driver
+  # by itself allows steps of 1.5 x that limit, 48.6 deg).
   max_queued_servo: 2
   # There is no speed to set here (2027-01-02). How fast the arm is used is the cell's setting
   # (Robot Studio's page), and the supervisor refuses what the URDF's velocity limit does not
