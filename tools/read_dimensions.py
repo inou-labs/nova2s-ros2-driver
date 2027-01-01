@@ -30,7 +30,8 @@ from pathlib import Path
 SCHEMA = "inou-arm-dimensions/1"
 ROBOT = "dobot/Nova2S"
 KEYS = ("theta_deg", "d_mm", "a_mm", "alpha_deg", "beta_deg")
-# 公式の URDF（nova2s_robot.urdf）の関節の位置を、標準の DH にしたもの。手先は Link6。
+# Robot Studio の URDF（公式の nova2s_robot.urdf）の関節の位置を、標準の DH にしたもの。手先は Link6。
+# 第6関節の d だけは、公式の 90 でなく 88：3台のコントローラがどれも 88 で計算していた（2027-01-01）
 # 軸の向きだけは、公式の 0 0 -1 でなく、実機の回る向き 0 0 1（角度はコントローラの値と同じ）
 NOMINAL = [dict(zip(KEYS, row, strict=True)) for row in (
     (0.0, 223.4, 0.0, 90.0, 0.0),
@@ -38,7 +39,7 @@ NOMINAL = [dict(zip(KEYS, row, strict=True)) for row in (
     (0.0, 0.0, -170.0, 0.0, 0.0),
     (-90.0, 117.5, 0.0, 90.0, 0.0),
     (0.0, 120.0, 0.0, -90.0, 0.0),
-    (0.0, 90.0, 0.0, 0.0, 0.0))]
+    (0.0, 88.0, 0.0, 0.0, 0.0))]
 # 第2〜4軸はほぼ平行なので、d は第4関節の1つにまとめ、平行からの外れは beta（y まわり）で表す
 FREE = [(i, key) for i in range(6) for key in KEYS
         if not (key == "d_mm" and i in (1, 2)) and not (key == "beta_deg" and i not in (1, 2))]

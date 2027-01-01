@@ -79,10 +79,10 @@ class ReadDimensions(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.out = Path(folder.name) / "new" / "dimensions.json"
 
-    def test_the_nominal_rows_are_the_official_urdf(self):
-        # 公式の URDF の各関節（xyz m, rpy）。軸の向きだけは、公式の 0 0 -1 でなく実機の 0 0 1
+    def test_the_nominal_rows_are_the_urdf(self):
+        # 公式の URDF の各関節（xyz m, rpy）。公式から変えたのは、軸の向き（0 0 -1 を実機の 0 0 1）と、第6関節の 90 mm（88）
         joints = (((0, 0, .2234), (0, 0, 0)), ((0, 0, 0), (90, 90, 0)), ((-.21, 0, 0), (0, 0, 0)),
-                  ((-.17, 0, .1175), (0, 0, -90)), ((0, -.12, 0), (90, 0, 0)), ((0, .09, 0), (-90, 0, 0)))
+                  ((-.17, 0, .1175), (0, 0, -90)), ((0, -.12, 0), (90, 0, 0)), ((0, .088, 0), (-90, 0, 0)))
         q = (20, -35, 60, 15, -80, 130)
         pose = rd.turn(2, 0.0)
         for (xyz, (r, p, y)), angle in zip(joints, q, strict=True):
