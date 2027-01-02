@@ -33,7 +33,12 @@ source /opt/ros/${DISTRO}/setup.bash
 set -u
 if [[ -z "${SKIP_DEPS}" ]]; then
   apt-get update
-  rosdep update --rosdistro "${DISTRO}"
+  # 依存の一覧は GitHub から取る。時々つながらず、それだけで CI が落ちていたので、3回まで試す
+  for try in 1 2 3; do
+    rosdep update --rosdistro "${DISTRO}" && break
+    [[ "${try}" != 3 ]] || exit 1
+    sleep 10
+  done
   rosdep install --from-paths src --ignore-src --rosdistro "${DISTRO}" -y
 fi
 colcon build --event-handlers console_direct- --cmake-args -DBUILD_TESTING=ON
