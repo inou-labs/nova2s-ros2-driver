@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
 
 #include <chrono>
 #include <cmath>
@@ -590,6 +591,71 @@ TEST_F(Nova2sSystemTest, ABadCommandForOneCycleMidMotionStopsTheArm)
     EXPECT_EQ(fake.count("Stop"), stops + 1);
     hw.reset();
   }
+}
+
+TEST_F(Nova2sSystemTest, ACommandWrittenWhileResumingDoesNotBringBackTheOldPlace)
+{
+  // Parked on a command well behind the arm, then a command near the arm: the first step of the
+  // resume is held just before its last check until another command is written, so it is not sent
+  // and is judged again. It was then judged along the path, whose points of the last 20 ms are
+  // still the parked command.
+  fake.knobs.feedback_lag_ms = 80;
+  ASSERT_EQ(init_commanding(), CallbackReturn::SUCCESS);
+  std::atomic<bool> armed{false};
+  std::atomic<bool> judged{false};
+  std::atomic<bool> written{false};
+  hw->set_before_last_check_for_test([&] {
+      if (!armed.exchange(false)) {return;}
+      judged = true;
+      const auto until = std::chrono::steady_clock::now() + 50ms;
+      while (!written && std::chrono::steady_clock::now() < until) {
+        std::this_thread::sleep_for(100us);
+      }
+    });
+  ASSERT_TRUE(activate());
+  ASSERT_EQ(run(200ms, ramp), return_type::OK) << hw->fault();
+  const double back_deg = state_of("joint1/position") * 180.0 / kPi - 0.3;
+  ASSERT_EQ(run(600ms, [&](double) {return back_deg;}), return_type::OK) << hw->fault();
+  ASSERT_EQ(fake.count("Stop"), 1u);
+  const double start_deg = state_of("joint1/position") * 180.0 / kPi;
+  ASSERT_GT(start_deg - back_deg, 1.5);
+  const auto before = fake.sentences().size();
+
+  const auto cycle = [&](double deg) {
+      rclcpp::Time time(0, 0, RCL_STEADY_TIME);
+      rclcpp::Duration period(0, 8000000);
+      if (hw->read(time, period) != return_type::OK) {return false;}
+      commands[0].set_value(rad(deg));
+      return hw->write(time, period) == return_type::OK;
+    };
+  // One command in four leaves the parked one, until the servo thread's tick meets such a one:
+  // whenever that is, the three before it are the parked command.
+  armed = true;
+  for (int i = 0; i < 200 && !judged; ++i) {
+    ASSERT_TRUE(cycle(i % 4 == 3 ? start_deg + 0.1 : back_deg)) << hw->fault();
+    const auto next = std::chrono::steady_clock::now() + 8ms;
+    while (!judged && std::chrono::steady_clock::now() < next) {
+      std::this_thread::sleep_for(100us);
+    }
+  }
+  ASSERT_TRUE(judged);
+  ASSERT_TRUE(cycle(start_deg + 0.2)) << hw->fault();
+  written = true;
+
+  const double t0 = std::chrono::duration<double>(
+    std::chrono::steady_clock::now() - *first_run_).count();
+  ASSERT_EQ(
+    run(700ms, [&](double t) {return start_deg + std::min(4.0, 0.2 + 10.0 * (t - t0));}),
+    return_type::OK) << hw->fault();
+  EXPECT_NEAR(fake.q_deg()[0], start_deg + 4.0, 1e-3);
+  EXPECT_EQ(fake.count("Stop"), 1u);
+  const auto after = fake.sentences();
+  for (std::size_t i = before; i < after.size(); ++i) {
+    if (after[i].rfind("ServoJ(", 0) != 0) {continue;}
+    EXPECT_GE(std::stod(after[i].substr(7)), start_deg - 1e-3) <<
+      "back to the old place: " << after[i];
+  }
+  hw.reset();  // before what the hook refers to
 }
 
 TEST_F(Nova2sSystemTest, AStopForAStepBackToTheArmIsNotUndoneByTheSameCommand)
