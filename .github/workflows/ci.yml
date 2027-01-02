@@ -42,14 +42,22 @@ jobs:
         shell: bash
         run: |
           apt-get update
-          rosdep update --rosdistro ${{ matrix.distro }}
+          # 依存の一覧は GitHub から取る。時々つながらず、それだけで CI が落ちていたので、3回まで試す
+          for try in 1 2 3; do
+            rosdep update --rosdistro ${{ matrix.distro }} && break
+            [[ "${try}" != 3 ]] || exit 1
+            sleep 10
+          done
           rosdep install --from-paths src --ignore-src --rosdistro ${{ matrix.distro }} -y
       - name: build and test
         shell: bash
         run: |
           source /opt/ros/${{ matrix.distro }}/setup.bash
           colcon build --event-handlers console_direct- --cmake-args -DBUILD_TESTING=ON
-          colcon test --event-handlers console_direct+ --return-code-on-test-failure
+          # パッケージの中のテストを同時に走らせる。ほとんどが待つ時間なので（72 秒 → 36 秒、2027-01-02）。
+          # 偽物のポートは空いているものを選ぶ。ROS のノードを立てるテストは無い
+          # --ctest-args --parallel は、colcon が自分の --parallel-workers の略と読むので、環境変数で渡す
+          CTEST_PARALLEL_LEVEL="$(nproc)" colcon test --event-handlers console_direct+ --return-code-on-test-failure
           colcon test-result --verbose
       - name: tools (fake controller on 127.0.0.1)
         run: python3 -m unittest discover -s src/nova2s-ros2-driver/tools/test
