@@ -958,7 +958,13 @@ void Nova2sSystem::servo_loop()
       command, measured, history_, sample->feedback.current_command_id, since_s,
       limits, reading, at_rest(sample->feedback, config_.at_rest_below_deg_s),
       step ? step->spans_s : 0.0);
+    // Resumed only once its first ServoJ is sent. Until then the arm stays parked and the newest
+    // command is judged afresh: a write() may land before the sending, and judged as no longer
+    // parked, the next step would be taken along the path, which still holds the points written
+    // while parked: between the old place and this command (2027-01-02).
+    std::optional<ServoHistory> parked;
     if (decision.action == ServoAction::kResume) {
+      parked = history_;
       // Stop() emptied the queue and the arm is at rest where it was seen: start from there.
       history_ = ServoHistory{};
       history_.last_sent_deg = measured;
@@ -966,7 +972,7 @@ void Nova2sSystem::servo_loop()
       decision = decide_servo(
         command, measured, history_, sample->feedback.current_command_id, since_previous_s(),
         limits, reading, at_rest(sample->feedback, config_.at_rest_below_deg_s));
-      RCLCPP_INFO(logger_, "Resuming from the measured position");
+      if (decision.action == ServoAction::kHold) {history_ = *parked;}
     }
     // A command that stood still, or the controller holding where the arm was read. Not a command
     // that is a reading for its first cycle: a goal may be starting there.
@@ -1021,9 +1027,11 @@ void Nova2sSystem::servo_loop()
       // asked for meanwhile is handled at the top of the loop).
       previous_send = previous;
       quiet_ = was_quiet;
+      if (parked) {history_ = *parked;}
       next = Clock::now();
       continue;
     }
+    if (parked) {RCLCPP_INFO(logger_, "Resuming from the measured position");}
     {
       // After a resume the newest command was sent: the path goes on from it.
       std::lock_guard<InheritingMutex> lock(mutex_);
